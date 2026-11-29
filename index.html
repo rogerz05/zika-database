@@ -1175,11 +1175,14 @@ function computeActivity(){
   return items;
 }
 
+// Ordre alphabétique des noms (sans tenir compte des majuscules ni des accents)
+const NAME_COLLATOR = new Intl.Collator("fr", { sensitivity: "base", numeric: true });
+function byName(a, b){ return NAME_COLLATOR.compare(String(a.name||"").trim(), String(b.name||"").trim()); }
 function deptMembers(deptId){
   const q = state.query.trim().toLowerCase();
   return state.members.filter(m=>m.dept_id===deptId).filter(m=>
     !q || (m.name||"").toLowerCase().includes(q) || (m.location||"").toLowerCase().includes(q) || (m.role||"").toLowerCase().includes(q)
-  );
+  ).sort(byName);
 }
 
 function openNewMember(deptId){
@@ -1821,7 +1824,7 @@ function sendWhatsApp(memberId){
 }
 function renderWhatsAppModal(){
   const dept = state.departments.find(d=>d.id===state.selectedDept);
-  const list = state.members.filter(m=>m.dept_id===state.selectedDept);
+  const list = state.members.filter(m=>m.dept_id===state.selectedDept).sort(byName);
   const withNum = list.filter(m=>waNumber(m.contact));
   const withoutNum = list.filter(m=>!waNumber(m.contact));
   const rows = withNum.map(m=>`<div class="ledger-row" style="display:flex;align-items:center;gap:8px;padding:10px 0;"><div style="flex:1;min-width:0;"><div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.name)}</div><div style="font-size:11px;color:var(--muted2);">${esc(m.contact)}</div></div><button id="wa-btn-${m.id}" onclick="sendWhatsApp('${m.id}')" style="background:var(--teal);color:#0D2B28;border:none;border-radius:12px;padding:8px 12px;font-size:12px;font-weight:700;flex-shrink:0;">Envoyer</button></div>`).join("");
