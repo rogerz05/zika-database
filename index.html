@@ -500,7 +500,7 @@ function uniqueMembers(){
   const seen = new Map();
   for(const m of state.members){
     if(!isPersonDept(m.dept_id)) continue;
-    const key = personKey(m.name);
+    const key = tokensKey(m.name);
     if(!key) continue;
     if(!seen.has(key)){
       seen.set(key, {...m});
@@ -1214,9 +1214,41 @@ function onPhotoSelected(event){
   reader.readAsDataURL(file);
 }
 
+// ---- Doublons : un même nom ne peut pas être enregistré deux fois dans la même rubrique ----
+function tokensKey(name){ return personKey(name).split(" ").filter(Boolean).sort().join(" "); }
+function currentMemberDupe(name){
+  const k = tokensKey(name);
+  if(!k) return null;
+  const editing = state.editingMemberId ? state.members.find(m=>String(m.id)===String(state.editingMemberId)) : null;
+  if(editing && tokensKey(editing.name) === k) return null; // nom inchangé : on laisse modifier la fiche
+  const deptId = editing ? editing.dept_id : state.selectedDept;
+  return state.members.find(m=> m.dept_id===deptId && (!editing || String(m.id)!==String(editing.id)) && tokensKey(m.name)===k) || null;
+}
+function checkMemberDupe(){
+  const input = document.getElementById("mf-name"), box = document.getElementById("mf-dupe"), btn = document.getElementById("mf-save");
+  if(!input || !box) return false;
+  const d = currentMemberDupe(input.value);
+  if(d){
+    box.style.display = "block";
+    box.textContent = "⚠️ « " + String(d.name||"").trim() + " » existe déjà dans cette rubrique. Le même nom ne peut pas être enregistré deux fois.";
+    input.style.borderColor = "var(--coral)";
+    if(btn){ btn.disabled = true; btn.style.opacity = "0.5"; }
+  } else {
+    box.style.display = "none";
+    input.style.borderColor = "";
+    if(btn && !state.savingPhoto){ btn.disabled = false; btn.style.opacity = ""; }
+  }
+  return !!d;
+}
 async function handleSaveMember(){
   const name = document.getElementById("mf-name").value.trim();
   if(!name) return;
+  const dupe = currentMemberDupe(name);
+  if(dupe){
+    checkMemberDupe();
+    alert("Ce nom existe déjà dans cette rubrique : « " + String(dupe.name||"").trim() + " ».\nEnregistrement impossible.");
+    return;
+  }
   state.error = "";
   const form = {
     name,
@@ -1242,8 +1274,8 @@ async function handleSaveMember(){
     }
     // Même personne dans plusieurs rubriques : la situation matrimoniale reste identique partout
     if(form.marital_status){
-      const key = personKey(name);
-      const others = state.members.filter(m=> personKey(m.name)===key && String(m.id)!==String(state.editingMemberId) && m.marital_status!==form.marital_status);
+      const key = tokensKey(name);
+      const others = state.members.filter(m=> tokensKey(m.name)===key && String(m.id)!==String(state.editingMemberId) && m.marital_status!==form.marital_status);
       for(const o of others){
         await sb(`members?id=eq.${o.id}`, { method:"PATCH", body: JSON.stringify({ marital_status: form.marital_status }) });
       }
@@ -1506,7 +1538,7 @@ function renderMain(){
           <div style="min-width:0;">
             <p class="kicker">Temple des Vainqueurs · San Pédro</p>
             <h1>${esc(title)}</h1>
-            ${state.tab==="rubriques" && !state.selectedDept ? `<p class="count">${state.departments.length} rubrique${state.departments.length!==1?'s':''} · ${state.members.length} membre${state.members.length!==1?'s':''}</p>` : ""}
+            ${state.tab==="rubriques" && !state.selectedDept ? `<p class="count">${state.departments.length} rubrique${state.departments.length!==1?'s':''} · ${uniqueMembers().length} membre${uniqueMembers().length!==1?'s':''} (personnes uniques)</p>` : ""}
           </div>
         </div>
         <button onclick="logout()" class="logout-btn">↩ ${esc(state.session.name.split(" ")[0])}</button>
@@ -1736,6 +1768,12 @@ function exportAllMembersExcel(){
   const all = [header];
   sorted.forEach((m,i)=> all.push([i+1, deptName(m.dept_id), (m.name||"").trim(), (m.role||"").trim(), (m.location||"").trim(), (m.contact||"").trim(), sx(m.gender), maritalLabel(m.marital_status), (m.comment||"").trim()]));
   const sheets = [{ name:"Tous les membres", rows: all }];
+  // Une ligne par personne, même si elle est dans plusieurs rubriques
+  const deptsOf = new Map();
+  state.members.forEach(m=>{ if(!isPersonDept(m.dept_id)) return; const k = tokensKey(m.name); if(!k) return; if(!deptsOf.has(k)) deptsOf.set(k, new Set()); deptsOf.get(k).add(deptName(m.dept_id)); });
+  const uniq = [["N°","Nom","Rubriques","Fonction","Lieu d'habitation","Contact","Sexe","Situation matrimoniale"]];
+  uniqueMembers().sort(byName).forEach((m,i)=> uniq.push([i+1, (m.name||"").trim(), Array.from(deptsOf.get(tokensKey(m.name))||[]).sort((a,b)=>a.localeCompare(b,"fr")).join(", "), (m.role||"").trim(), (m.location||"").trim(), (m.contact||"").trim(), sx(m.gender), maritalLabel(m.marital_status)]));
+  sheets.push({ name:"Personnes uniques", rows: uniq });
   state.departments.slice().sort((a,b)=>(a.name||"").localeCompare(b.name||"","fr")).forEach(d=>{
     const list = sorted.filter(m=>m.dept_id===d.id);
     if(list.length===0) return;
@@ -1879,7 +1917,7 @@ function renderMemberModal(){
               </div>
               <div style="font-size:12px;color:var(--muted);">Touche l'icône pour ${f.photoUrl?"changer la":"ajouter une"} photo.</div>
             </div>
-            <div><label class="label">Nom *</label><input id="mf-name" value="${esc(f.name)}" placeholder="Nom complet" /></div>
+            <div><label class="label">Nom *</label><input id="mf-name" value="${esc(f.name)}" placeholder="Nom complet" oninput="checkMemberDupe()" /><p id="mf-dupe" style="display:none;color:var(--coral);font-size:12px;font-weight:600;margin:6px 0 0;"></p></div>
             <div><label class="label">Sexe</label>
               <select id="mf-gender" style="color:var(--text);background:var(--inputbg);border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:14px;width:100%;font-family:inherit;">
                 <option value="" ${!f.gender?"selected":""}>Non précisé</option>
@@ -1899,7 +1937,7 @@ function renderMemberModal(){
             <div><label class="label">Commentaire</label><textarea id="mf-comment" rows="3" placeholder="Note libre...">${esc(f.comment)}</textarea></div>
           </div>
         </div>
-        <div class="modal-footer"><button class="btn-gold" style="width:100%" onclick="handleSaveMember()" ${state.savingPhoto?"disabled":""}>${state.savingPhoto?"Envoi de la photo...":(state.editingMemberId?"Enregistrer":"Ajouter")}</button></div>
+        <div class="modal-footer"><button id="mf-save" class="btn-gold" style="width:100%" onclick="handleSaveMember()" ${state.savingPhoto?"disabled":""}>${state.savingPhoto?"Envoi de la photo...":(state.editingMemberId?"Enregistrer":"Ajouter")}</button></div>
       </div>
     </div>
   `;
