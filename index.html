@@ -278,6 +278,8 @@ const state = {
   departments: [],
   members: [],
   memberEvents: [],
+  sq: "", sLoc: "", sMar: "", sSex: "", sDept: "",
+  waList: null, waLabel: "",
   connexions: [],
   announceId: null,
   announceText: "",
@@ -563,7 +565,7 @@ function renderMaritalStats(){
   const legend = rows.map(r=>`<span style="display:flex;align-items:center;gap:5px;"><span style="width:9px;height:9px;border-radius:50%;background:${r.color};display:inline-block;"></span>${esc(r.short)} <b>${pct(r.count)} %</b></span>`).join("");
   const split = `<div class="glass" style="padding:14px;margin-bottom:12px;"><div class="font-display" style="font-size:14px;margin-bottom:10px;">Répartition en % (${known} membre${known>1?"s":""} renseigné${known>1?"s":""})</div><div style="display:flex;height:14px;border-radius:99px;overflow:hidden;background:var(--inputbg);">${segs}</div><div style="display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--muted);margin-top:8px;">${legend}</div></div>`;
 
-  const list = byCount.map(r=>`<div class="ledger-row" style="display:flex;align-items:center;gap:8px;padding:10px 14px;"><span style="width:10px;height:10px;border-radius:50%;background:${r.color};flex-shrink:0;"></span><span style="flex:1;font-size:13px;font-weight:600;min-width:0;">${esc(r.label)}</span><span style="font-size:12px;color:var(--blue);">${r.men} H</span><span style="font-size:12px;color:var(--coral);">${r.women} F</span><span style="font-size:13px;font-weight:700;min-width:30px;text-align:right;">${r.count}</span><span style="font-size:11px;color:var(--muted2);min-width:36px;text-align:right;">${pct(r.count)} %</span></div>`).join("");
+  const list = byCount.map(r=>`<div class="ledger-row" onclick='goSearch("mar", ${attrJs(r.v)})' style="display:flex;align-items:center;gap:8px;padding:10px 14px;cursor:pointer;"><span style="width:10px;height:10px;border-radius:50%;background:${r.color};flex-shrink:0;"></span><span style="flex:1;font-size:13px;font-weight:600;min-width:0;">${esc(r.label)} <span style="color:var(--muted2);font-weight:400;">›</span></span><span style="font-size:12px;color:var(--blue);">${r.men} H</span><span style="font-size:12px;color:var(--coral);">${r.women} F</span><span style="font-size:13px;font-weight:700;min-width:30px;text-align:right;">${r.count}</span><span style="font-size:11px;color:var(--muted2);min-width:36px;text-align:right;">${pct(r.count)} %</span></div>`).join("");
   const hist = `<div class="glass" style="overflow:hidden;"><div class="font-display" style="font-size:14px;padding:14px 14px 4px;">Détail par situation</div>${list}${unknown>0?`<p style="font-size:11px;color:var(--muted2);margin:0;padding:6px 14px 12px;">${unknown} membre${unknown>1?"s":""} sans situation renseignée (non compté${unknown>1?"s":""} dans les pourcentages).</p>`:""}</div>`;
   return topCards + chart + split + hist;
 }
@@ -649,7 +651,7 @@ function renderLocationStats(){
 
   // Liste détaillée
   const shown = state.locationShowAll ? all : all.slice(0,5);
-  const rows = shown.map(l=>`<div class="ledger-row" style="display:flex;align-items:center;gap:8px;padding:10px 14px;"><span style="flex:1;font-size:13px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(l.location)}</span><span style="font-size:12px;color:var(--blue);">${l.men} H</span><span style="font-size:12px;color:var(--coral);">${l.women} F</span><span style="font-size:13px;font-weight:700;min-width:30px;text-align:right;">${l.count}</span><span style="font-size:11px;color:var(--muted2);min-width:36px;text-align:right;">${pct(l.count)} %</span></div>`).join("");
+  const rows = shown.map(l=>`<div class="ledger-row" onclick='goSearch("loc", ${attrJs(l.location==="Non précisé" ? "__none__" : l.location)})' style="display:flex;align-items:center;gap:8px;padding:10px 14px;cursor:pointer;"><span style="flex:1;font-size:13px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(l.location)} <span style="color:var(--muted2);font-weight:400;">›</span></span><span style="font-size:12px;color:var(--blue);">${l.men} H</span><span style="font-size:12px;color:var(--coral);">${l.women} F</span><span style="font-size:13px;font-weight:700;min-width:30px;text-align:right;">${l.count}</span><span style="font-size:11px;color:var(--muted2);min-width:36px;text-align:right;">${pct(l.count)} %</span></div>`).join("");
   const more = all.length>5 ? `<button onclick="toggleLocationAll()" style="width:100%;background:none;border:none;border-top:1px solid rgba(43,30,90,0.08);padding:12px;font-size:13px;font-weight:600;color:#8B6A00;">${state.locationShowAll ? "Réduire la liste" : `Voir tous les lieux (${all.length})`}</button>` : "";
   const note = unknown ? `<p style="font-size:11px;color:var(--muted2);margin:0;padding:0 14px 10px;">${unknown.count} membre${unknown.count>1?"s":""} sans lieu précisé (non compté${unknown.count>1?"s":""} dans les lieux ci-dessus).</p>` : "";
   const hist = `<div class="glass" style="overflow:hidden;"><div class="font-display" style="font-size:14px;padding:14px 14px 4px;">${state.locationShowAll?"Tous les lieux":"Principaux lieux"}</div>${rows}${more}${note}</div>`;
@@ -1028,6 +1030,115 @@ function renderAnnounceModal(){
   `;
 }
 
+// ---------------- RECHERCHE DE MEMBRES (quartier, situation matrimoniale…) ----------------
+function searchLocations(){
+  const map = new Map();
+  uniqueMembers().forEach(x=>{ const l = (x.location||"").trim(); if(l){ const k = personKey(l); if(!map.has(k)) map.set(k, l); } });
+  return Array.from(map.values()).sort((a,b)=>NAME_COLLATOR.compare(a,b));
+}
+function searchFiltered(){
+  const q = personKey(state.sq||"");
+  const deptsOf = new Map();
+  state.members.forEach(m=>{
+    if(!isPersonDept(m.dept_id)) return;
+    const k = tokensKey(m.name); if(!k) return;
+    const d = state.departments.find(x=>x.id===m.dept_id); if(!d) return;
+    if(!deptsOf.has(k)) deptsOf.set(k, []);
+    if(!deptsOf.get(k).some(x=>x.id===d.id)) deptsOf.get(k).push(d);
+  });
+  return uniqueMembers().map(m=>({ m, depts: deptsOf.get(tokensKey(m.name)) || [] })).filter(({m,depts})=>{
+    if(q){
+      const hay = personKey([m.name, m.role, m.location, m.contact].join(" "));
+      const compact = hay.replace(/\s+/g, "");
+      if(!q.split(" ").every(w=>hay.includes(w) || compact.includes(w))) return false;
+    }
+    if(state.sLoc){
+      const l = (m.location||"").trim();
+      if(state.sLoc === "__none__"){ if(l) return false; }
+      else if(personKey(l) !== personKey(state.sLoc)) return false;
+    }
+    if(state.sMar){
+      if(state.sMar === "__none__"){ if(m.marital_status) return false; }
+      else if(m.marital_status !== state.sMar) return false;
+    }
+    if(state.sSex && m.gender !== state.sSex) return false;
+    if(state.sDept && !depts.some(d=>d.id===state.sDept)) return false;
+    return true;
+  }).sort((a,b)=>byName(a.m,b.m));
+}
+function searchSummary(){
+  const parts = [];
+  if(state.sq) parts.push("« " + state.sq + " »");
+  if(state.sLoc) parts.push(state.sLoc==="__none__" ? "sans quartier" : "quartier " + state.sLoc);
+  if(state.sMar) parts.push(state.sMar==="__none__" ? "situation non renseignée" : maritalLabel(state.sMar));
+  if(state.sSex) parts.push(state.sSex==="homme" ? "hommes" : "femmes");
+  if(state.sDept){ const d = state.departments.find(x=>x.id===state.sDept); if(d) parts.push(d.name); }
+  return parts.join(" · ") || "tous les membres";
+}
+function setSearch(key, val){ state[key] = val; updateSearchResults(); }
+function clearSearch(){ state.sq = ""; state.sLoc = ""; state.sMar = ""; state.sSex = ""; state.sDept = ""; render(); }
+function goSearch(kind, val){
+  state.sq = ""; state.sLoc = ""; state.sMar = ""; state.sSex = ""; state.sDept = "";
+  if(kind === "loc") state.sLoc = val;
+  if(kind === "mar") state.sMar = val;
+  state.tab = "recherche"; render(); window.scrollTo(0,0);
+}
+function updateSearchResults(){ const el = document.getElementById("sr-results"); if(el) el.innerHTML = renderSearchResults(); }
+function openMemberDetailById(id){ const m = state.members.find(x=>String(x.id)===String(id)); if(m) openMemberDetail(m); }
+function openWhatsAppList(){
+  const list = searchFiltered().map(r=>r.m).filter(m=>waNumber(m.contact));
+  if(list.length === 0){ alert("Aucune personne de ce résultat n'a de numéro valide."); return; }
+  state.waList = list; state.waLabel = searchSummary(); state.waText = ""; state.waSent = {}; state.panel = "whatsapp"; render();
+}
+function exportSearchExcel(){
+  const res = searchFiltered();
+  if(res.length === 0){ alert("Aucun résultat à exporter."); return; }
+  const sx = g => g==="homme" ? "Homme" : g==="femme" ? "Femme" : "";
+  const rows = [["N°","Nom","Rubriques","Fonction","Quartier","Situation matrimoniale","Contact","Sexe"]];
+  res.forEach(({m,depts},i)=> rows.push([i+1, (m.name||"").trim(), depts.map(d=>d.name).join(", "), (m.role||"").trim(), (m.location||"").trim(), maritalLabel(m.marital_status), (m.contact||"").trim(), sx(m.gender)]));
+  downloadBlob(buildXlsx([{ name:"Résultats", rows }]), "recherche-membres-" + exportDate() + ".xlsx");
+}
+function renderSearchResults(){
+  const res = searchFiltered();
+  const withNum = res.filter(r=>waNumber(r.m.contact)).length;
+  const head = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin:4px 0 10px;"><span class="font-display" style="font-size:14px;">${res.length} personne${res.length>1?"s":""}</span><span style="font-size:11px;color:var(--muted2);text-align:right;">${esc(searchSummary())}</span></div>`;
+  if(res.length === 0) return head + `<div class="glass" style="padding:18px;text-align:center;"><p style="font-size:13px;color:var(--muted);margin:0;">Aucun membre ne correspond à cette recherche.</p></div>`;
+  const actions = `<div style="display:flex;gap:8px;margin-bottom:12px;"><button class="glass" style="flex:1;padding:11px;font-size:12px;font-weight:700;border:none;" onclick="exportSearchExcel()">📊 Exporter Excel</button><button class="glass" style="flex:1;padding:11px;font-size:12px;font-weight:700;border:none;" onclick="openWhatsAppList()">💬 Message WhatsApp (${withNum})</button></div>`;
+  const cards = res.slice(0,200).map(({m,depts})=>{
+    const num = waNumber(m.contact);
+    return `<div class="glass" style="padding:12px 14px;margin-bottom:8px;">
+      <div onclick="openMemberDetailById('${m.id}')" style="cursor:pointer;">
+        <div style="font-size:14px;font-weight:700;">${esc(m.name)}</div>
+        <div style="font-size:11px;color:var(--muted2);margin-top:2px;">${depts.map(d=>esc(d.name)).join(" · ")}${m.role?" · "+esc(m.role):""}</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:6px;display:flex;flex-wrap:wrap;gap:4px 12px;">${m.location?`<span>📍 ${esc(m.location)}</span>`:""}${m.marital_status?`<span>💍 ${esc(maritalLabel(m.marital_status))}</span>`:""}${m.contact?`<span>📞 ${esc(m.contact)}</span>`:""}</div>
+      </div>
+      ${num?`<div style="display:flex;gap:8px;margin-top:10px;"><a href="tel:+${num}" style="flex:1;text-decoration:none;text-align:center;background:var(--inputbg);color:var(--teal);font-weight:700;border-radius:12px;padding:9px;font-size:12px;">📞 Appeler</a><a href="https://wa.me/${num}" target="_blank" rel="noopener" style="flex:1;text-decoration:none;text-align:center;background:#25D366;color:#073B1B;font-weight:700;border-radius:12px;padding:9px;font-size:12px;">💬 WhatsApp</a></div>`:""}
+    </div>`;
+  }).join("");
+  return head + actions + cards + (res.length>200 ? `<p style="font-size:11px;color:var(--muted2);text-align:center;">Seuls les 200 premiers résultats sont affichés : précise ta recherche.</p>` : "");
+}
+function renderSearchTab(){
+  const selStyle = 'color:var(--text);background:var(--inputbg);border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:14px;width:100%;font-family:inherit;';
+  const locs = searchLocations();
+  const personDepts = state.departments.filter(d=>isPersonDept(d.id));
+  const opt = (v, label, cur) => `<option value="${esc(v)}" ${cur===v?"selected":""}>${esc(label)}</option>`;
+  return `
+    <div class="glass" style="padding:14px;margin-bottom:12px;">
+      <div style="display:flex;align-items:center;gap:8px;background:var(--inputbg);border-radius:14px;padding:4px 12px;margin-bottom:12px;">
+        <span>🔍</span><input id="sr-q" value="${esc(state.sq)}" placeholder="Nom, fonction, contact…" oninput="state.sq=this.value; updateSearchResults();" style="background:transparent;border:none;padding:8px 4px;" />
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div><label class="label">Quartier</label><select onchange="setSearch('sLoc',this.value)" style="${selStyle}">${opt("","Tous",state.sLoc)}${locs.map(l=>opt(l,l,state.sLoc)).join("")}${opt("__none__","Sans quartier précisé",state.sLoc)}</select></div>
+        <div><label class="label">Situation matrimoniale</label><select onchange="setSearch('sMar',this.value)" style="${selStyle}">${opt("","Toutes",state.sMar)}${MARITAL_OPTIONS.map(o=>opt(o.v,o.label,state.sMar)).join("")}${opt("__none__","Non renseignée",state.sMar)}</select></div>
+        <div><label class="label">Sexe</label><select onchange="setSearch('sSex',this.value)" style="${selStyle}">${opt("","Tous",state.sSex)}${opt("homme","Hommes",state.sSex)}${opt("femme","Femmes",state.sSex)}</select></div>
+        <div><label class="label">Rubrique</label><select onchange="setSearch('sDept',this.value)" style="${selStyle}">${opt("","Toutes",state.sDept)}${personDepts.map(d=>opt(d.id,d.name,state.sDept)).join("")}</select></div>
+      </div>
+      <button onclick="clearSearch()" style="width:100%;background:none;border:none;padding:10px 0 0;font-size:12px;font-weight:700;color:#8B6A00;">Effacer les filtres</button>
+    </div>
+    <div id="sr-results">${renderSearchResults()}</div>
+  `;
+}
+
 function openNewActivity(){
   state.activityForm = { title:"", date:"", time:"", place:"", category: (state.actFilter!=="all" && state.actFilter!=="__none__") ? state.actFilter : "", description:"" };
   state.activityPanel = "new";
@@ -1200,7 +1311,7 @@ function openEditMember(m){
   state.panel = "member";
   render();
 }
-function closePanel(){ pendingPhotoFile = null; state.panel = null; render(); }
+function closePanel(){ pendingPhotoFile = null; state.panel = null; state.waList = null; render(); }
 
 function onPhotoSelected(event){
   const file = event.target.files && event.target.files[0];
@@ -1380,6 +1491,7 @@ function renderMain(){
   if(state.tab==="rubriques"){
     title = state.selectedDept ? (state.departments.find(d=>d.id===state.selectedDept)?.name || "") : "Rubriques";
   } else if(state.tab==="activites"){ title = "Activités"; }
+  else if(state.tab==="recherche"){ title = "Recherche de membres"; }
   else if(state.tab==="admin"){ title = "Administration"; }
 
   let body = "";
@@ -1428,6 +1540,8 @@ function renderMain(){
       </div>
       <div id="member-list">${renderMemberList(list)}</div>
     `;
+  } else if(state.tab === "recherche"){
+    body = renderSearchTab();
   } else if(state.tab === "activites"){
     body = renderActivitesTab();
   } else if(state.tab === "admin"){
@@ -1556,6 +1670,7 @@ function renderMain(){
       </button>
       <button class="${state.tab==='rubriques'?'active':''}" onclick="state.tab='rubriques';state.selectedDept=null;render();">👥<span>Rubriques</span></button>
       <button class="${state.tab==='activites'?'active':''}" onclick="openTab('activites')">📅<span>Activités</span></button>
+      <button class="${state.tab==='recherche'?'active':''}" onclick="openTab('recherche')">🔎<span>Recherche</span></button>
       <button class="${state.tab==='admin'?'active':''}" onclick="openTab('admin')">🛡️<span>Admin</span></button>
     </nav>
 
@@ -1826,6 +1941,7 @@ function waNumber(contact){
   return null;
 }
 function openWhatsAppGroup(){
+  state.waList = null;
   state.waText = "";
   state.waSent = {};
   state.panel = "whatsapp";
@@ -1841,12 +1957,12 @@ function waBuildMessage(name){
 function updateWaPreview(){
   const el = document.getElementById("wa-preview");
   if(!el) return;
-  const first = state.members.find(m=>m.dept_id===state.selectedDept && waNumber(m.contact));
+  const first = (state.waList || state.members.filter(m=>m.dept_id===state.selectedDept)).find(m=>waNumber(m.contact));
   const text = (state.waText||"").trim();
   el.textContent = text ? waBuildMessage(first ? first.name : "Nom du membre") : "Ton message apparaîtra ici.";
 }
 function sendWhatsApp(memberId){
-  const m = state.members.find(x=>String(x.id)===String(memberId));
+  const m = (state.waList ? state.waList.find(x=>String(x.id)===String(memberId)) : null) || state.members.find(x=>String(x.id)===String(memberId));
   if(!m) return;
   const num = waNumber(m.contact);
   const text = (state.waText||"").trim();
@@ -1862,7 +1978,7 @@ function sendWhatsApp(memberId){
 }
 function renderWhatsAppModal(){
   const dept = state.departments.find(d=>d.id===state.selectedDept);
-  const list = state.members.filter(m=>m.dept_id===state.selectedDept).sort(byName);
+  const list = (state.waList ? state.waList.slice() : state.members.filter(m=>m.dept_id===state.selectedDept)).sort(byName);
   const withNum = list.filter(m=>waNumber(m.contact));
   const withoutNum = list.filter(m=>!waNumber(m.contact));
   const rows = withNum.map(m=>`<div class="ledger-row" style="display:flex;align-items:center;gap:8px;padding:10px 0;"><div style="flex:1;min-width:0;"><div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.name)}</div><div style="font-size:11px;color:var(--muted2);">${esc(m.contact)}</div></div><button id="wa-btn-${m.id}" onclick="sendWhatsApp('${m.id}')" style="background:var(--teal);color:#0D2B28;border:none;border-radius:12px;padding:8px 12px;font-size:12px;font-weight:700;flex-shrink:0;">Envoyer</button></div>`).join("");
@@ -1875,7 +1991,7 @@ function renderWhatsAppModal(){
             <h2 class="font-display" style="font-size:18px;margin:0;">Message WhatsApp</h2>
             <button onclick="closePanel()" style="background:none;border:none;color:var(--muted);font-size:18px;">✕</button>
           </div>
-          <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">Rubrique : <b>${esc(dept?dept.name:"")}</b></p>
+          <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">${state.waList ? "Résultat de la recherche : <b>" + esc(state.waLabel) + "</b>" : "Rubrique : <b>" + esc(dept?dept.name:"") + "</b>"}</p>
           <label class="label">Début du message (le nom du membre est ajouté automatiquement)</label>
           <input id="wa-greet" value="${esc(state.waGreet)}" placeholder="Ex : Bonjour, Paix du Seigneur, Shalom..." oninput="state.waGreet=this.value; updateWaPreview();" style="width:100%;margin-bottom:12px;" />
           <label class="label">Ton message</label>
