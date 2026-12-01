@@ -297,7 +297,7 @@ const state = {
   memberEvents: [],
   personLinks: [],
   hac: { open:false, tab:"cot", month:"", year:"", pjMode:"cas", caseId:null, modal:null, form:null, err:"", confirm:null },
-  hacData: { ready:false, payments:[], cases:[], casePay:[], amounts:{}, config:{} },
+  hacData: { loaded:false, ready:false, payments:[], cases:[], casePay:[], amounts:{}, config:{} },
   sq: "", sLoc: "", sMar: "", sSex: "", sDept: "",
   waList: null, waLabel: "",
   connexions: [],
@@ -391,6 +391,7 @@ function startPolling(){
   if(pollTimer) return;
   pollTimer = setInterval(async () => {
     if(state.phase !== "app") return;
+    if(document.hidden) return; // appli en arrière-plan : on ne recharge pas les données
     try {
       const [depts, mems, evs] = await Promise.all([
         sb("departments?select=*&order=created_at.asc"),
@@ -402,7 +403,7 @@ function startPolling(){
       if(Array.isArray(conns)) state.connexions = conns;
       const plk = await sb("person_links?select=*").catch(()=>null);
       if(Array.isArray(plk)) state.personLinks = plk;
-      await loadHac();
+      if(state.hac.open) await loadHac();
       const activity = computeActivity();
       if(state.notifiedIds){
         const newOnes = activity.filter(a => a.kind !== "login" && !state.notifiedIds.has(a.id) && a.by !== state.session.name);
@@ -444,7 +445,6 @@ async function loadData(){
     sb("person_links?select=*").catch(()=>[]),
   ]);
   state.personLinks = Array.isArray(plinks) ? plinks : [];
-  await loadHac();
   state.connexions = Array.isArray(conns) ? conns : [];
   if(Array.isArray(types)){ state.activityTypes = types; state.activityTypesReady = true; }
   else { state.activityTypes = []; state.activityTypesReady = false; }
@@ -1342,10 +1342,10 @@ async function loadHac(){
     ]);
     const amounts = {}; am.forEach(a=>{ amounts[String(a.member_id)] = +a.amount; });
     const config = {}; cfg.forEach(c=>{ config[c.key] = c.value; });
-    state.hacData = { ready:true, payments:pay, cases:cas, casePay:cp, amounts, config };
-  } catch(e){ state.hacData.ready = false; }
+    state.hacData = { loaded:true, ready:true, payments:pay, cases:cas, casePay:cp, amounts, config };
+  } catch(e){ state.hacData.loaded = true; state.hacData.ready = false; }
 }
-function openHac(){ state.hac.open = true; state.hac.caseId = null; state.hac.confirm = null; render(); }
+function openHac(){ state.hac.open = true; state.hac.caseId = null; state.hac.confirm = null; render(); loadHac().then(()=>{ if(state.hac.open) render(); }); }
 function closeHac(){ state.hac.open = false; state.hac.modal = null; render(); }
 function setHacTab(t){ state.hac.tab = t; state.hac.caseId = null; state.hac.confirm = null; render(); }
 function setHacMonth(v){ if(v) state.hac.month = v; render(); }
@@ -1416,8 +1416,9 @@ function renderHacMonth(){
     </div>`;
   }).join("");
   const relance = rest > 0 ? `<button class="btn-teal" style="width:100%;margin-bottom:12px;" onclick="hacRemindUnpaid()">💬 Relancer les impayés par WhatsApp</button>` : "";
+  const before = ym < hacStart() ? `<div class="glass" style="padding:12px 14px;margin-bottom:12px;font-size:12px;color:var(--muted);">Ce mois est <b>avant le début des cotisations</b> (${esc(ymLabel(hacStart()))}), donc il n'est pas compté comme impayé. Tu peux quand même enregistrer un versement avec <b>＋</b>, ou reculer la date de début dans <button onclick="setHacTab('cfg')" style="background:none;border:none;color:#8B6A00;font-weight:700;padding:0;font-size:12px;">Réglages</button>.</div>` : "";
   const warn = hacDefaultAmount() <= 0 && Object.keys(state.hacData.amounts).length === 0 ? `<div class="glass" style="padding:12px 14px;margin-bottom:12px;font-size:12px;color:var(--coral);">Aucun montant de cotisation défini : va dans <b>Réglages</b> pour fixer la cotisation mensuelle.</div>` : "";
-  return nav + warn + cards + relance + (ms.length ? list : `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans la rubrique HAC.</div>`);
+  return nav + warn + before + cards + relance + (ms.length ? list : `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans la rubrique HAC.</div>`);
 }
 // ----- Année -----
 function hacYearData(){
@@ -1440,18 +1441,18 @@ function renderHacYear(){
   const stat = (l,v,e) => `<div class="glass" style="flex:1;padding:10px 12px;min-width:0;"><div style="font-size:11px;color:var(--muted);">${l}</div><div class="font-display" style="font-size:16px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${v}</div>${e?`<div style="font-size:11px;color:var(--muted2);margin-top:2px;">${e}</div>`:""}</div>`;
   const nav = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;"><button class="glass" onclick="hacYearShift(-1)" style="width:44px;height:44px;border:none;font-size:20px;">‹</button><div class="font-display" style="flex:1;text-align:center;font-size:18px;">${yr}</div><button class="glass" onclick="hacYearShift(1)" style="width:44px;height:44px;border:none;font-size:20px;">›</button></div>`;
   const cards = `<div style="display:flex;gap:8px;margin-bottom:8px;">${stat("Collecté", money(totPaid))}${stat("Attendu à ce jour", money(totDue))}</div><div style="display:flex;gap:8px;margin-bottom:12px;">${stat("Impayés cumulés", money(totLate))}${stat("Taux de recouvrement", rate + " %")}</div>`;
-  const cell = ({ym,st}) => {
-    if(st.k==="none") return `<td style="color:var(--muted2);">·</td>`;
-    if(st.k==="paid") return `<td style="color:#0F7B4D;font-weight:700;">✓</td>`;
-    if(st.k==="partial") return `<td style="color:#B8890A;font-weight:700;">◐</td>`;
-    if(st.k==="unpaid") return `<td style="color:#C23B2E;font-weight:700;">✕</td>`;
-    return `<td style="color:var(--muted2);">·</td>`;
+  const cell = (mid) => ({ym,st}) => {
+    const tap = `onclick="openHacPay('${mid}','${ym}')" style="cursor:pointer;padding:7px 4px;`;
+    if(st.k==="paid") return `<td ${tap}color:#0F7B4D;font-weight:700;">✓</td>`;
+    if(st.k==="partial") return `<td ${tap}color:#B8890A;font-weight:700;">◐</td>`;
+    if(st.k==="unpaid") return `<td ${tap}color:#C23B2E;font-weight:700;background:#FFF1EF;">✕</td>`;
+    return `<td ${tap}color:var(--muted2);">·</td>`;
   };
   const th = HAC_MONTHS.map(m=>`<th style="font-size:10px;font-weight:700;color:var(--muted);padding:6px 3px;">${m.slice(0,1)}</th>`).join("");
-  const body = data.map(r=>`<tr><td style="text-align:left;padding:7px 8px;font-size:12px;font-weight:600;white-space:nowrap;max-width:130px;overflow:hidden;text-overflow:ellipsis;position:sticky;left:0;background:#fff;">${esc(r.m.name)}</td>${r.cells.map(cell).join("")}<td style="font-size:11px;padding:0 6px;white-space:nowrap;">${nf0h(r.paid)}</td><td style="font-size:11px;padding:0 6px;white-space:nowrap;color:${r.late>0?"#C23B2E":"var(--muted2)"};">${r.late>0?nf0h(r.late):"—"}</td></tr>`).join("");
+  const body = data.map(r=>`<tr><td style="text-align:left;padding:7px 8px;font-size:12px;font-weight:600;white-space:nowrap;max-width:130px;overflow:hidden;text-overflow:ellipsis;position:sticky;left:0;background:#fff;">${esc(r.m.name)}</td>${r.cells.map(cell(r.m.id)).join("")}<td style="font-size:11px;padding:0 6px;white-space:nowrap;">${nf0h(r.paid)}</td><td style="font-size:11px;padding:0 6px;white-space:nowrap;color:${r.late>0?"#C23B2E":"var(--muted2)"};">${r.late>0?nf0h(r.late):"—"}</td></tr>`).join("");
   const foot = (() => { const cols = []; for(let i=1;i<=12;i++){ const ym = yr+"-"+String(i).padStart(2,"0"); cols.push(data.reduce((t,r)=>t+r.cells[i-1].st.paid,0)); } return cols; })();
   const table = `<div class="glass" style="padding:8px 0;margin-bottom:12px;overflow-x:auto;"><table style="border-collapse:collapse;width:100%;text-align:center;"><tr><th style="text-align:left;padding:6px 8px;font-size:10px;color:var(--muted);position:sticky;left:0;background:#fff;">Membre</th>${th}<th style="font-size:10px;color:var(--muted);padding:0 6px;">Payé</th><th style="font-size:10px;color:var(--muted);padding:0 6px;">Retard</th></tr>${body}</table></div>
-    <p style="font-size:11px;color:var(--muted2);margin:-4px 0 12px;">✓ payé · ◐ partiel · ✕ impayé · · hors cotisation ou à venir. Montants en FCFA.</p>`;
+    <p style="font-size:11px;color:var(--muted2);margin:-4px 0 12px;">✓ payé · ◐ partiel · ✕ impayé · · hors cotisation ou à venir. <b>Touche une case pour enregistrer ou corriger un versement</b>, même pour un mois passé. Montants en FCFA.</p>`;
   const mchart = (() => { const mx = Math.max(1, ...foot); return `<div class="glass" style="padding:14px;margin-bottom:12px;"><div class="font-display" style="font-size:14px;margin-bottom:10px;">Collecté par mois</div><div style="display:flex;align-items:flex-end;gap:4px;height:110px;border-bottom:1px solid var(--border);">${foot.map(v=>`<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;"><span style="font-size:9px;color:var(--muted);margin-bottom:2px;">${v?Math.round(v/1000)+"k":""}</span><div style="width:100%;max-width:22px;height:${v?Math.max(4,Math.round(v/mx*80)):0}px;background:linear-gradient(180deg,var(--gold),var(--gold2));border-radius:5px 5px 0 0;"></div></div>`).join("")}</div><div style="display:flex;gap:4px;margin-top:5px;">${HAC_MONTHS.map(m=>`<span style="flex:1;text-align:center;font-size:10px;color:var(--muted2);">${m.slice(0,1)}</span>`).join("")}</div></div>`; })();
   const exp = `<button class="glass" style="width:100%;padding:12px;font-size:13px;font-weight:700;border:none;margin-bottom:12px;" onclick="hacExportYear()">📊 Exporter le bilan ${yr} (Excel)</button>`;
   return nav + cards + (data.length ? table + mchart + exp : `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans la rubrique HAC.</div>`);
@@ -1689,6 +1690,7 @@ function renderHacModal(){
 function renderHacHome(){
   const h = state.hac;
   const back = `<button onclick="closeHac()" style="background:none;border:none;color:var(--muted);font-size:13px;margin-bottom:16px;padding:0;">← Membres du HAC</button>`;
+  if(!state.hacData.loaded) return back + `<div class="glass" style="padding:18px;"><p class="font-display" style="font-size:16px;margin:0 0 6px;">💰 Cotisations, peines et joies</p><p style="font-size:13px;color:var(--muted);margin:0;">Chargement…</p></div>`;
   if(!state.hacData.ready) return back + `<div class="glass" style="padding:18px;"><p class="font-display" style="font-size:16px;margin:0 0 6px;">💰 Cotisations, peines et joies</p><p style="font-size:13px;color:var(--muted);margin:0 0 8px;">Cette section n'est pas encore activée sur le serveur.</p><p style="font-size:12px;color:var(--muted2);margin:0;">Lance le fichier <b>cotisations-hac.sql</b> dans Supabase (projet zika-database), puis recharge l'appli.</p></div>`;
   const seg = (v,l)=>`<button onclick="setHacTab('${v}')" style="flex:1;border:none;border-radius:12px;padding:10px 2px;font-size:12px;font-weight:700;${h.tab===v?"background:#fff;color:#16112A;box-shadow:0 2px 8px rgba(43,30,90,0.12);":"background:transparent;color:var(--muted);"}">${l}</button>`;
   const tabs = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:14px;">${seg("cot","Mois")}${seg("an","Année")}${seg("pj","Peines et joies")}${seg("cfg","Réglages")}</div>`;
