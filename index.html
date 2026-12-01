@@ -168,6 +168,23 @@ function describeChange(path, opts){
     if(method === "DELETE") return `a supprimé la présence du ${a ? fmtDateFr(a.attendance_date) : "culte"}`;
     return null;
   }
+  if(table === "hac_payments"){
+    if(method === "POST" && body) return `a enregistré la cotisation HAC de ${q(hacMemberName(body.member_id))} (${ymLabel(body.month)}) : ${money(body.amount)}`;
+    if(method === "PATCH") return "a modifié une cotisation HAC";
+    if(method === "DELETE"){ const p = id ? state.hacData.payments.find(x=>String(x.id)===String(id)) : null; return "a supprimé une cotisation HAC" + (p ? " de " + q(hacMemberName(p.member_id)) + " (" + ymLabel(p.month) + ")" : ""); }
+    return null;
+  }
+  if(table === "hac_cases"){
+    if(method === "POST" && body) return `a ouvert un cas de ${body.kind==="joie"?"joie":"peine"} au HAC : ${q(body.title)}`;
+    if(method === "PATCH" && body && body.title) return `a modifié le cas HAC ${q(body.title)}`;
+    if(method === "DELETE" && id){ const c = state.hacData.cases.find(x=>String(x.id)===String(id)); return "a supprimé le cas HAC " + q(c ? c.title : ""); }
+    return null;
+  }
+  if(table === "hac_case_pay"){
+    if(method === "POST" && body){ const c = state.hacData.cases.find(x=>String(x.id)===String(body.case_id)); return `a enregistré la participation de ${q(hacMemberName(body.member_id))} au cas ${q(c ? c.title : "")} : ${money(body.amount)}`; }
+    if(method === "DELETE" && id) return "a supprimé une participation à un cas HAC";
+    return null;
+  }
   if(table === "activity_types"){
     if(method === "POST" && body) return `a créé le type d'activité ${q(body.name)}`;
     if(method === "PATCH" && body && body.name) return `a modifié le type d'activité ${q(body.name)}`;
@@ -278,6 +295,9 @@ const state = {
   departments: [],
   members: [],
   memberEvents: [],
+  personLinks: [],
+  hac: { open:false, tab:"cot", month:"", year:"", pjMode:"cas", caseId:null, modal:null, form:null, err:"", confirm:null },
+  hacData: { ready:false, payments:[], cases:[], casePay:[], amounts:{}, config:{} },
   sq: "", sLoc: "", sMar: "", sSex: "", sDept: "",
   waList: null, waLabel: "",
   connexions: [],
@@ -380,6 +400,9 @@ function startPolling(){
       state.departments = depts; state.members = mems; state.memberEvents = evs;
       const conns = await sb("connexions?select=*&order=created_at.desc&limit=100").catch(()=>null);
       if(Array.isArray(conns)) state.connexions = conns;
+      const plk = await sb("person_links?select=*").catch(()=>null);
+      if(Array.isArray(plk)) state.personLinks = plk;
+      await loadHac();
       const activity = computeActivity();
       if(state.notifiedIds){
         const newOnes = activity.filter(a => a.kind !== "login" && !state.notifiedIds.has(a.id) && a.by !== state.session.name);
@@ -389,7 +412,7 @@ function startPolling(){
         }
       }
       state.notifiedIds = new Set(activity.map(a=>a.id));
-      const modalOpen = state.panel || state.eventPanel || state.adminPanel || state.detailMember || state.activityPanel || state.typesPanel || state.announceId;
+      const modalOpen = state.panel || state.eventPanel || state.adminPanel || state.detailMember || state.activityPanel || state.typesPanel || state.announceId || state.hac.modal;
       if(!modalOpen) render();
     } catch(e){}
   }, 20000);
@@ -410,7 +433,7 @@ async function init(){
 }
 
 async function loadData(){
-  const [depts, mems, evs, att, acts, types, conns] = await Promise.all([
+  const [depts, mems, evs, att, acts, types, conns, plinks] = await Promise.all([
     sb("departments?select=*&order=created_at.asc"),
     sb("members?select=*&order=added_at.desc"),
     sb("member_events?select=*&order=event_date.desc"),
@@ -418,7 +441,10 @@ async function loadData(){
     sb("activities?select=*&order=activity_date.desc"),
     sb("activity_types?select=*&order=created_at.asc").catch(()=>null),
     sb("connexions?select=*&order=created_at.desc&limit=100").catch(()=>[]),
+    sb("person_links?select=*").catch(()=>[]),
   ]);
+  state.personLinks = Array.isArray(plinks) ? plinks : [];
+  await loadHac();
   state.connexions = Array.isArray(conns) ? conns : [];
   if(Array.isArray(types)){ state.activityTypes = types; state.activityTypesReady = true; }
   else { state.activityTypes = []; state.activityTypesReady = false; }
@@ -498,14 +524,87 @@ function isPersonDept(deptId){
 function personKey(name){
   return String(name||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\s+/g," ").trim().toLowerCase();
 }
+// ---------------- IDENTITÉ DES PERSONNES (une même personne écrite de plusieurs façons) ----------------
+const NAME_TITLES = new Set(["mme","mlle","mr","mrs","m","dr","pst","madame","monsieur","mademoiselle"]);
+function nameTokens(name){
+  return personKey(name).replace(/['’`´]/g,"").replace(/[-_.,;:\/]/g," ").split(" ").filter(w=>w && !NAME_TITLES.has(w));
+}
+function tokensKey(name){ return nameTokens(name).sort().join(" "); }
+// Un nom (2 mots au moins) dont tous les mots sont dans un autre nom : même personne
+function nameCompat(A, B){
+  const a = new Set(A), b = new Set(B);
+  if(!a.size || !b.size) return false;
+  const small = a.size <= b.size ? a : b, large = a.size <= b.size ? b : a;
+  for(const t of small) if(!large.has(t)) return false;
+  return small.size === large.size || small.size >= 2;
+}
+// Quartier : on ignore majuscules, accents, espaces, tirets et apostrophes
+function placeKey(s){ return personKey(s).replace(/[^a-z0-9]/g,""); }
+let _canon = null;
+function canon(){
+  const links = state.personLinks || [];
+  if(_canon && _canon.members===state.members && _canon.len===state.members.length && _canon.links===links) return _canon;
+  const names = new Map();
+  for(const m of state.members){
+    if(!isPersonDept(m.dept_id)) continue;
+    const k = tokensKey(m.name); if(!k) continue;
+    if(!names.has(k)) names.set(k, { toks:new Set(k.split(" ")), raws:new Map(), depts:new Set() });
+    const n = names.get(k), raw = String(m.name||"").trim();
+    n.raws.set(raw, (n.raws.get(raw)||0) + 1);
+    const d = state.departments.find(x=>x.id===m.dept_id); if(d) n.depts.add(d.name);
+  }
+  const keys = Array.from(names.keys());
+  const diff = new Set();
+  links.filter(l=>l.kind==="different").forEach(l=>{ diff.add(l.key_a+"|"+l.key_b); diff.add(l.key_b+"|"+l.key_a); });
+  const parent = new Map(keys.map(k=>[k,k])), comp = new Map(keys.map(k=>[k,[k]]));
+  const find = k => { while(parent.get(k) !== k) k = parent.get(k); return k; };
+  const union = (x, y) => {
+    const rx = find(x), ry = find(y);
+    if(rx === ry) return;
+    if(comp.get(rx).some(a=>comp.get(ry).some(b=>diff.has(a+"|"+b)))) return;
+    parent.set(ry, rx); comp.get(rx).push(...comp.get(ry)); comp.delete(ry);
+  };
+  links.filter(l=>l.kind==="same").forEach(l=>{ if(names.has(l.key_a) && names.has(l.key_b)) union(l.key_a, l.key_b); });
+  for(const x of keys){
+    const tx = names.get(x).toks;
+    const ms = keys.filter(y=> y!==x && names.get(y).toks.size > tx.size && nameCompat(tx, names.get(y).toks));
+    if(!ms.length) continue;
+    // si le nom pourrait appartenir à deux personnes différentes (ex. père et fils), on ne regroupe pas
+    const chain = ms.every((a,i)=>ms.every((b,j)=> i===j || nameCompat(names.get(a).toks, names.get(b).toks)));
+    if(!chain) continue;
+    ms.forEach(y=>union(x, y));
+  }
+  const rootOf = new Map(), groups = new Map();
+  for(const [root, ks] of comp){
+    const raws = new Map(), depts = new Set();
+    ks.forEach(k=>{ rootOf.set(k, root); names.get(k).raws.forEach((c,r)=>raws.set(r,(raws.get(r)||0)+c)); names.get(k).depts.forEach(d=>depts.add(d)); });
+    const list = Array.from(raws.entries()).sort((a,b)=> nameTokens(b[0]).length - nameTokens(a[0]).length || b[1]-a[1] || a[0].localeCompare(b[0],"fr"));
+    const variants = [], seen = new Set();
+    list.forEach(([r])=>{ const kk = r.toLowerCase(); if(!seen.has(kk)){ seen.add(kk); variants.push(r); } });
+    groups.set(root, { root, keys: ks.slice(), display: list[0][0], variants, depts: Array.from(depts) });
+  }
+  _canon = { members: state.members, len: state.members.length, links, rootOf, groups, names };
+  return _canon;
+}
+function personId(name){ const k = tokensKey(name); if(!k) return ""; return canon().rootOf.get(k) || k; }
+function isDifferentKeys(a, b){ return (state.personLinks||[]).some(l=>l.kind==="different" && ((l.key_a===a && l.key_b===b) || (l.key_a===b && l.key_b===a))); }
+function sameName(a, b){
+  const ka = tokensKey(a), kb = tokensKey(b);
+  if(!ka || !kb) return false;
+  if(ka === kb) return true;
+  if(isDifferentKeys(ka, kb)) return false;
+  return nameCompat(ka.split(" "), kb.split(" "));
+}
 function uniqueMembers(){
+  const C = canon();
   const seen = new Map();
   for(const m of state.members){
     if(!isPersonDept(m.dept_id)) continue;
-    const key = tokensKey(m.name);
+    const key = personId(m.name);
     if(!key) continue;
     if(!seen.has(key)){
-      seen.set(key, {...m});
+      const g = C.groups.get(key);
+      seen.set(key, {...m, name: g ? g.display : m.name});
     } else {
       const existing = seen.get(key);
       for(const field of ["location","role","contact","comment","gender","marital_status","photo_url"]){
@@ -599,13 +698,19 @@ function locationDetails(){
   const list = uniqueMembers();
   const map = {};
   for(const m of list){
-    const loc = (m.location||"").trim() || "Non précisé";
-    if(!map[loc]) map[loc] = { location: loc, men:0, women:0, other:0, count:0 };
-    map[loc].count++;
-    if(m.gender==="homme") map[loc].men++;
-    else if(m.gender==="femme") map[loc].women++;
-    else map[loc].other++;
+    const raw = (m.location||"").trim();
+    const key = raw ? (placeKey(raw) || "__none__") : "__none__";
+    if(!map[key]) map[key] = { variants:new Map(), location: "Non précisé", men:0, women:0, other:0, count:0 };
+    const g = map[key];
+    if(key !== "__none__") g.variants.set(raw, (g.variants.get(raw)||0) + 1);
+    g.count++;
+    if(m.gender==="homme") g.men++;
+    else if(m.gender==="femme") g.women++;
+    else g.other++;
   }
+  Object.values(map).forEach(g=>{
+    if(g.variants.size) g.location = Array.from(g.variants.entries()).sort((a,b)=>b[1]-a[1] || a[0].localeCompare(b[0],"fr"))[0][0];
+  });
   return Object.values(map).sort((a,b)=>b.count-a.count);
 }
 function toggleLocationAll(){ state.locationShowAll = !state.locationShowAll; render(); }
@@ -1032,21 +1137,26 @@ function renderAnnounceModal(){
 
 // ---------------- RECHERCHE DE MEMBRES (quartier, situation matrimoniale…) ----------------
 function searchLocations(){
-  const map = new Map();
-  uniqueMembers().forEach(x=>{ const l = (x.location||"").trim(); if(l){ const k = personKey(l); if(!map.has(k)) map.set(k, l); } });
-  return Array.from(map.values()).sort((a,b)=>NAME_COLLATOR.compare(a,b));
+  const g = new Map();
+  uniqueMembers().forEach(x=>{
+    const l = (x.location||"").trim(); if(!l) return;
+    const k = placeKey(l); if(!k) return;
+    if(!g.has(k)) g.set(k, new Map());
+    g.get(k).set(l, (g.get(k).get(l)||0) + 1);
+  });
+  return Array.from(g.values()).map(v=>Array.from(v.entries()).sort((a,b)=>b[1]-a[1] || a[0].localeCompare(b[0],"fr"))[0][0]).sort((a,b)=>NAME_COLLATOR.compare(a,b));
 }
 function searchFiltered(){
   const q = personKey(state.sq||"");
   const deptsOf = new Map();
   state.members.forEach(m=>{
     if(!isPersonDept(m.dept_id)) return;
-    const k = tokensKey(m.name); if(!k) return;
+    const k = personId(m.name); if(!k) return;
     const d = state.departments.find(x=>x.id===m.dept_id); if(!d) return;
     if(!deptsOf.has(k)) deptsOf.set(k, []);
     if(!deptsOf.get(k).some(x=>x.id===d.id)) deptsOf.get(k).push(d);
   });
-  return uniqueMembers().map(m=>({ m, depts: deptsOf.get(tokensKey(m.name)) || [] })).filter(({m,depts})=>{
+  return uniqueMembers().map(m=>({ m, depts: deptsOf.get(personId(m.name)) || [] })).filter(({m,depts})=>{
     if(q){
       const hay = personKey([m.name, m.role, m.location, m.contact].join(" "));
       const compact = hay.replace(/\s+/g, "");
@@ -1055,7 +1165,7 @@ function searchFiltered(){
     if(state.sLoc){
       const l = (m.location||"").trim();
       if(state.sLoc === "__none__"){ if(l) return false; }
-      else if(personKey(l) !== personKey(state.sLoc)) return false;
+      else if(placeKey(l) !== placeKey(state.sLoc)) return false;
     }
     if(state.sMar){
       if(state.sMar === "__none__"){ if(m.marital_status) return false; }
@@ -1137,6 +1247,453 @@ function renderSearchTab(){
     </div>
     <div id="sr-results">${renderSearchResults()}</div>
   `;
+}
+
+// ---------------- PERSONNES REGROUPÉES (contrôle des regroupements automatiques) ----------------
+async function reloadPersonLinks(){
+  const l = await sb("person_links?select=*").catch(()=>null);
+  if(Array.isArray(l)) state.personLinks = l;
+}
+async function linkPersons(){
+  const a = document.getElementById("pl-a").value, b = document.getElementById("pl-b").value;
+  if(!a || !b || a === b){ alert("Choisis deux noms différents."); return; }
+  try {
+    await sb("person_links", { method:"POST", body: JSON.stringify([{ key_a:a, key_b:b, kind:"same", created_by: state.session.name }]) });
+    await reloadPersonLinks(); render();
+  } catch(e){ alert("Impossible d'enregistrer le lien : " + e.message + "\nAs-tu lancé le fichier personnes-liees.sql dans Supabase ?"); }
+}
+async function separatePerson(root){
+  const g = canon().groups.get(root);
+  if(!g || g.keys.length < 2) return;
+  if(!confirm("Séparer ces noms ? Ils seront de nouveau comptés comme des personnes différentes :\n\n" + g.variants.join("\n"))) return;
+  try {
+    for(const l of (state.personLinks||[]).filter(l=>l.kind==="same" && g.keys.includes(l.key_a) && g.keys.includes(l.key_b))){
+      await sb(`person_links?id=eq.${l.id}`, { method:"DELETE" });
+    }
+    const rows = [];
+    for(let i=0;i<g.keys.length;i++) for(let j=i+1;j<g.keys.length;j++){
+      if(!isDifferentKeys(g.keys[i], g.keys[j])) rows.push({ key_a:g.keys[i], key_b:g.keys[j], kind:"different", created_by: state.session.name });
+    }
+    if(rows.length) await sb("person_links", { method:"POST", body: JSON.stringify(rows) });
+    await reloadPersonLinks(); render();
+  } catch(e){ alert("Impossible de séparer : " + e.message + "\nAs-tu lancé le fichier personnes-liees.sql dans Supabase ?"); }
+}
+async function removePersonLink(id){
+  try { await sb(`person_links?id=eq.${id}`, { method:"DELETE" }); await reloadPersonLinks(); render(); }
+  catch(e){ alert("Impossible de supprimer le lien : " + e.message); }
+}
+function renderPersonGroups(){
+  const C = canon();
+  const merged = Array.from(C.groups.values()).filter(g=>g.keys.length>1).sort((a,b)=>NAME_COLLATOR.compare(a.display,b.display));
+  const manual = (state.personLinks||[]).filter(l=>l.kind==="same");
+  const nameOfKey = k => { const g = C.groups.get(C.rootOf.get(k)); const n = C.names.get(k); return n ? Array.from(n.raws.keys())[0] : (g ? g.display : k); };
+  const allNames = Array.from(C.groups.values()).sort((a,b)=>NAME_COLLATOR.compare(a.display,b.display));
+  const sel = id => `<select id="${id}" style="color:var(--text);background:var(--inputbg);border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:13px;width:100%;font-family:inherit;"><option value="">— Choisir —</option>${allNames.map(g=>`<option value="${esc(g.root)}">${esc(g.display)}</option>`).join("")}</select>`;
+  const rows = merged.length ? merged.map(g=>`<div class="ledger-row" style="padding:12px 14px;"><div style="font-size:13px;font-weight:700;">${esc(g.display)}</div><div style="font-size:11px;color:var(--muted2);margin-top:2px;">Aussi écrit : ${g.variants.filter(v=>v!==g.display).map(esc).join(" · ")}${g.depts.length?" — "+g.depts.map(esc).join(", "):""}</div><button onclick='separatePerson(${attrJs(g.root)})' style="margin-top:8px;background:var(--inputbg);border:none;border-radius:10px;padding:7px 12px;font-size:12px;font-weight:700;color:var(--coral);">✂ Séparer (deux personnes différentes)</button></div>`).join("") : `<p style="font-size:12px;color:var(--muted);margin:0;padding:12px 14px;">Aucun regroupement pour le moment.</p>`;
+  const links = manual.length ? `<div style="padding:4px 14px 0;font-size:11px;color:var(--muted2);">Liens ajoutés à la main</div>` + manual.map(l=>`<div class="ledger-row" style="display:flex;align-items:center;gap:8px;padding:8px 14px;"><span style="flex:1;font-size:12px;">${esc(nameOfKey(l.key_a))} = ${esc(nameOfKey(l.key_b))}</span><button onclick="removePersonLink('${l.id}')" style="background:none;border:none;color:var(--coral);font-size:14px;">✕</button></div>`).join("") : "";
+  return `<div class="glass" style="overflow:hidden;">
+    <p style="font-size:12px;color:var(--muted);margin:0;padding:14px 14px 4px;">Ces noms sont comptés comme une <b>seule personne</b> : un nom (2 mots au moins) contenu dans un autre, avec ou sans « MME », « M. », majuscules ou accents.</p>
+    ${rows}${links}
+    <div style="padding:14px;border-top:1px solid rgba(43,30,90,0.08);">
+      <div class="font-display" style="font-size:13px;margin-bottom:8px;">Lier deux noms à la main</div>
+      <div style="display:flex;flex-direction:column;gap:8px;">${sel("pl-a")}<div style="text-align:center;font-size:12px;color:var(--muted);">est la même personne que</div>${sel("pl-b")}<button class="btn-teal" style="width:100%;" onclick="linkPersons()">🔗 Lier ces deux noms</button></div>
+    </div>
+  </div>`;
+}
+
+// ---------------- HAC : COTISATIONS MENSUELLES + PEINES ET JOIES ----------------
+const HAC_MONTHS = ["Janv","Févr","Mars","Avr","Mai","Juin","Juil","Août","Sept","Oct","Nov","Déc"];
+const MONEY_FMT = new Intl.NumberFormat("fr-FR");
+function money(n){ return MONEY_FMT.format(Math.round(+n||0)).replace(/[\u202f\u00a0]/g," ") + " FCFA"; }
+function curYm(){ const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0"); }
+function ymShift(ym, n){ const p = ym.split("-").map(Number); const d = new Date(p[0], p[1]-1+n, 1); return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0"); }
+function ymLabel(ym){
+  const m = String(ym||"").match(/^(\d{4})-(\d{2})/);
+  if(!m) return String(ym||"");
+  const t = new Date(+m[1], +m[2]-1, 1).toLocaleDateString("fr-FR", { month:"long", year:"numeric" });
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+function hacMonth(){ return state.hac.month || curYm(); }
+function hacYear(){ return state.hac.year || curYm().slice(0,4); }
+function hacDeptId(){ const d = state.departments.find(x=>personKey(x.name)==="hac"); return d ? d.id : null; }
+function isHacDept(id){ return !!id && id === hacDeptId(); }
+function hacMembers(){ const id = hacDeptId(); return state.members.filter(m=>m.dept_id===id).sort(byName); }
+function hacMemberName(id){ const m = state.members.find(x=>String(x.id)===String(id)); return m ? String(m.name||"").trim() : "membre supprimé"; }
+function hacDefaultAmount(){ return +state.hacData.config.montant || 0; }
+function hacStart(){ return state.hacData.config.debut || (new Date().getFullYear() + "-01"); }
+function hacAmountOf(mid){ const a = state.hacData.amounts[String(mid)]; return (a !== undefined && a !== null) ? +a : hacDefaultAmount(); }
+function hacDue(mid, ym){ if(ym < hacStart()) return 0; const a = hacAmountOf(mid); return a > 0 ? a : 0; }
+function hacPaid(mid, ym){ return state.hacData.payments.filter(p=>String(p.member_id)===String(mid) && p.month===ym).reduce((t,p)=>t+(+p.amount||0),0); }
+function hacStatus(mid, ym){
+  const due = hacDue(mid, ym), paid = hacPaid(mid, ym);
+  if(due === 0) return { k:"none", due, paid };
+  if(paid >= due) return { k:"paid", due, paid };
+  if(ym > curYm()) return { k:"future", due, paid };
+  return { k: paid > 0 ? "partial" : "unpaid", due, paid };
+}
+async function loadHac(){
+  try {
+    const [pay, cas, cp, am, cfg] = await Promise.all([
+      sb("hac_payments?select=*&order=paid_on.desc,created_at.desc"),
+      sb("hac_cases?select=*&order=case_date.desc"),
+      sb("hac_case_pay?select=*&order=paid_on.desc"),
+      sb("hac_amounts?select=*"),
+      sb("hac_config?select=*")
+    ]);
+    const amounts = {}; am.forEach(a=>{ amounts[String(a.member_id)] = +a.amount; });
+    const config = {}; cfg.forEach(c=>{ config[c.key] = c.value; });
+    state.hacData = { ready:true, payments:pay, cases:cas, casePay:cp, amounts, config };
+  } catch(e){ state.hacData.ready = false; }
+}
+function openHac(){ state.hac.open = true; state.hac.caseId = null; state.hac.confirm = null; render(); }
+function closeHac(){ state.hac.open = false; state.hac.modal = null; render(); }
+function setHacTab(t){ state.hac.tab = t; state.hac.caseId = null; state.hac.confirm = null; render(); }
+function setHacMonth(v){ if(v) state.hac.month = v; render(); }
+function hacMonthShift(n){ state.hac.month = ymShift(hacMonth(), n); render(); }
+function hacYearShift(n){ state.hac.year = String(+hacYear() + n); render(); }
+function setHacMode(v){ state.hac.pjMode = v; render(); }
+function hacCloseModal(){ state.hac.modal = null; state.hac.form = null; state.hac.err = ""; render(); }
+async function hacRun(fn){
+  state.hac.err = "";
+  try { await fn(); await loadHac(); state.hac.modal = null; state.hac.form = null; state.hac.confirm = null; render(); }
+  catch(e){ state.hac.err = "Erreur : " + e.message; render(); }
+}
+// ----- Cotisations -----
+async function hacQuickPay(mid, ym){
+  const st = hacStatus(mid, ym), rest = st.due - st.paid;
+  if(rest <= 0) return;
+  await hacRun(()=>sb("hac_payments", { method:"POST", body: JSON.stringify([{ member_id:String(mid), month:ym, amount:rest, paid_on:exportDate(), note:"", created_by: state.session.name }]) }));
+}
+function openHacPay(mid, ym){
+  const st = hacStatus(mid, ym);
+  state.hac.modal = "pay"; state.hac.err = "";
+  state.hac.form = { mid:String(mid), month:ym, amount: Math.max(0, st.due - st.paid) || st.due || "", date: exportDate(), note:"", editId:null };
+  render();
+}
+function editHacPay(id){
+  const p = state.hacData.payments.find(x=>String(x.id)===String(id)); if(!p) return;
+  state.hac.form = { mid:String(p.member_id), month:p.month, amount:p.amount, date:String(p.paid_on||"").slice(0,10), note:p.note||"", editId:p.id };
+  render();
+}
+async function saveHacPay(){
+  const f = state.hac.form;
+  const month = document.getElementById("hp-month").value, amount = +document.getElementById("hp-amount").value;
+  const date = document.getElementById("hp-date").value || exportDate(), note = document.getElementById("hp-note").value.trim();
+  if(!month || !(amount > 0)){ state.hac.err = "Indique le mois et un montant supérieur à 0."; render(); return; }
+  await hacRun(async()=>{
+    if(f.editId) await sb(`hac_payments?id=eq.${f.editId}`, { method:"PATCH", body: JSON.stringify({ month, amount, paid_on:date, note }) });
+    else await sb("hac_payments", { method:"POST", body: JSON.stringify([{ member_id:f.mid, month, amount, paid_on:date, note, created_by: state.session.name }]) });
+  });
+}
+async function delHacPay(id){ if(!confirm("Supprimer ce paiement ?")) return; await hacRun(()=>sb(`hac_payments?id=eq.${id}`, { method:"DELETE" })); state.hac.modal = "pay"; render(); }
+function hacRemindUnpaid(){
+  const ym = hacMonth();
+  const list = hacMembers().filter(m=>{ const s = hacStatus(m.id, ym); return (s.k==="unpaid" || s.k==="partial") && waNumber(m.contact); });
+  if(!list.length){ alert("Personne à relancer (impayés avec un numéro valide)."); return; }
+  state.waList = list; state.waLabel = "Impayés de " + ymLabel(ym);
+  state.waGreet = ""; state.waSent = {};
+  state.waText = "Bonjour {nom}, petit rappel : la cotisation mensuelle du HAC de " + ymLabel(ym).toLowerCase() + " (" + money(hacDefaultAmount()) + ") n'a pas encore été reçue. Merci de passer la régler. Que Dieu vous bénisse !";
+  state.panel = "whatsapp"; render();
+}
+function renderHacMonth(){
+  const ym = hacMonth(), ms = hacMembers();
+  const rows = ms.map(m=>({ m, st: hacStatus(m.id, ym) }));
+  const expected = rows.reduce((t,r)=>t+r.st.due,0), collected = rows.reduce((t,r)=>t+r.st.paid,0);
+  const rest = rows.reduce((t,r)=>t+Math.max(0, r.st.due - r.st.paid),0);
+  const rate = expected ? Math.round(Math.min(collected, expected) / expected * 100) : 0;
+  const stat = (l,v,e) => `<div class="glass" style="flex:1;padding:10px 12px;min-width:0;"><div style="font-size:11px;color:var(--muted);">${l}</div><div class="font-display" style="font-size:16px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${v}</div>${e?`<div style="font-size:11px;color:var(--muted2);margin-top:2px;">${e}</div>`:""}</div>`;
+  const nav = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;"><button class="glass" onclick="hacMonthShift(-1)" style="width:44px;height:44px;border:none;font-size:20px;">‹</button><input type="month" value="${ym}" onchange="setHacMonth(this.value)" style="flex:1;text-align:center;" /><button class="glass" onclick="hacMonthShift(1)" style="width:44px;height:44px;border:none;font-size:20px;">›</button></div>`;
+  const cards = `<div style="display:flex;gap:8px;margin-bottom:8px;">${stat("Attendu", money(expected))}${stat("Collecté", money(collected))}</div><div style="display:flex;gap:8px;margin-bottom:12px;">${stat("Reste à payer", money(rest))}${stat("Taux", rate + " %", rows.filter(r=>r.st.k==="paid").length + " / " + rows.filter(r=>r.st.due>0).length + " à jour")}</div>`;
+  const chip = k => ({ paid:["Payé","#DDF5EA","#0F7B4D"], partial:["Partiel","#FFF0D6","#9A6A00"], unpaid:["Impayé","#FFE1DD","#C23B2E"], future:["À venir","var(--inputbg)","var(--muted)"], none:["—","var(--inputbg)","var(--muted2)"] })[k];
+  const list = rows.map(({m,st})=>{
+    const c = chip(st.k);
+    const canPay = st.due > 0 && st.paid < st.due;
+    return `<div class="glass" style="padding:10px 12px;margin-bottom:8px;display:flex;align-items:center;gap:10px;">
+      <div onclick="openHacPay('${m.id}','${ym}')" style="flex:1;min-width:0;cursor:pointer;"><div style="font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.name)}</div><div style="font-size:11px;color:var(--muted2);margin-top:2px;">${st.due ? money(st.paid) + " sur " + money(st.due) : (st.paid ? money(st.paid) + " versés" : "Hors cotisation")}</div></div>
+      <span style="font-size:11px;font-weight:700;border-radius:99px;padding:3px 9px;background:${c[1]};color:${c[2]};">${c[0]}</span>
+      ${canPay ? `<button onclick="hacQuickPay('${m.id}','${ym}')" style="background:var(--teal);color:#0D2B28;border:none;border-radius:10px;padding:8px 10px;font-size:12px;font-weight:700;">✓ Payé</button>` : ""}
+      <button onclick="openHacPay('${m.id}','${ym}')" style="background:var(--inputbg);border:none;border-radius:10px;padding:8px 11px;font-size:14px;font-weight:700;">＋</button>
+    </div>`;
+  }).join("");
+  const relance = rest > 0 ? `<button class="btn-teal" style="width:100%;margin-bottom:12px;" onclick="hacRemindUnpaid()">💬 Relancer les impayés par WhatsApp</button>` : "";
+  const warn = hacDefaultAmount() <= 0 && Object.keys(state.hacData.amounts).length === 0 ? `<div class="glass" style="padding:12px 14px;margin-bottom:12px;font-size:12px;color:var(--coral);">Aucun montant de cotisation défini : va dans <b>Réglages</b> pour fixer la cotisation mensuelle.</div>` : "";
+  return nav + warn + cards + relance + (ms.length ? list : `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans la rubrique HAC.</div>`);
+}
+// ----- Année -----
+function hacYearData(){
+  const yr = hacYear(), ms = hacMembers(), cur = curYm();
+  return ms.map(m=>{
+    const cells = []; let paid = 0, due = 0, late = 0;
+    for(let i=1;i<=12;i++){
+      const ym = yr + "-" + String(i).padStart(2,"0"), st = hacStatus(m.id, ym);
+      cells.push({ ym, st });
+      paid += st.paid;
+      if(ym <= cur){ due += st.due; late += Math.max(0, st.due - st.paid); }
+    }
+    return { m, cells, paid, due, late };
+  });
+}
+function renderHacYear(){
+  const yr = hacYear(), data = hacYearData(), cur = curYm();
+  const totPaid = data.reduce((t,r)=>t+r.paid,0), totDue = data.reduce((t,r)=>t+r.due,0), totLate = data.reduce((t,r)=>t+r.late,0);
+  const rate = totDue ? Math.round(Math.min(totPaid, totDue) / totDue * 100) : 0;
+  const stat = (l,v,e) => `<div class="glass" style="flex:1;padding:10px 12px;min-width:0;"><div style="font-size:11px;color:var(--muted);">${l}</div><div class="font-display" style="font-size:16px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${v}</div>${e?`<div style="font-size:11px;color:var(--muted2);margin-top:2px;">${e}</div>`:""}</div>`;
+  const nav = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;"><button class="glass" onclick="hacYearShift(-1)" style="width:44px;height:44px;border:none;font-size:20px;">‹</button><div class="font-display" style="flex:1;text-align:center;font-size:18px;">${yr}</div><button class="glass" onclick="hacYearShift(1)" style="width:44px;height:44px;border:none;font-size:20px;">›</button></div>`;
+  const cards = `<div style="display:flex;gap:8px;margin-bottom:8px;">${stat("Collecté", money(totPaid))}${stat("Attendu à ce jour", money(totDue))}</div><div style="display:flex;gap:8px;margin-bottom:12px;">${stat("Impayés cumulés", money(totLate))}${stat("Taux de recouvrement", rate + " %")}</div>`;
+  const cell = ({ym,st}) => {
+    if(st.k==="none") return `<td style="color:var(--muted2);">·</td>`;
+    if(st.k==="paid") return `<td style="color:#0F7B4D;font-weight:700;">✓</td>`;
+    if(st.k==="partial") return `<td style="color:#B8890A;font-weight:700;">◐</td>`;
+    if(st.k==="unpaid") return `<td style="color:#C23B2E;font-weight:700;">✕</td>`;
+    return `<td style="color:var(--muted2);">·</td>`;
+  };
+  const th = HAC_MONTHS.map(m=>`<th style="font-size:10px;font-weight:700;color:var(--muted);padding:6px 3px;">${m.slice(0,1)}</th>`).join("");
+  const body = data.map(r=>`<tr><td style="text-align:left;padding:7px 8px;font-size:12px;font-weight:600;white-space:nowrap;max-width:130px;overflow:hidden;text-overflow:ellipsis;position:sticky;left:0;background:#fff;">${esc(r.m.name)}</td>${r.cells.map(cell).join("")}<td style="font-size:11px;padding:0 6px;white-space:nowrap;">${nf0h(r.paid)}</td><td style="font-size:11px;padding:0 6px;white-space:nowrap;color:${r.late>0?"#C23B2E":"var(--muted2)"};">${r.late>0?nf0h(r.late):"—"}</td></tr>`).join("");
+  const foot = (() => { const cols = []; for(let i=1;i<=12;i++){ const ym = yr+"-"+String(i).padStart(2,"0"); cols.push(data.reduce((t,r)=>t+r.cells[i-1].st.paid,0)); } return cols; })();
+  const table = `<div class="glass" style="padding:8px 0;margin-bottom:12px;overflow-x:auto;"><table style="border-collapse:collapse;width:100%;text-align:center;"><tr><th style="text-align:left;padding:6px 8px;font-size:10px;color:var(--muted);position:sticky;left:0;background:#fff;">Membre</th>${th}<th style="font-size:10px;color:var(--muted);padding:0 6px;">Payé</th><th style="font-size:10px;color:var(--muted);padding:0 6px;">Retard</th></tr>${body}</table></div>
+    <p style="font-size:11px;color:var(--muted2);margin:-4px 0 12px;">✓ payé · ◐ partiel · ✕ impayé · · hors cotisation ou à venir. Montants en FCFA.</p>`;
+  const mchart = (() => { const mx = Math.max(1, ...foot); return `<div class="glass" style="padding:14px;margin-bottom:12px;"><div class="font-display" style="font-size:14px;margin-bottom:10px;">Collecté par mois</div><div style="display:flex;align-items:flex-end;gap:4px;height:110px;border-bottom:1px solid var(--border);">${foot.map(v=>`<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;"><span style="font-size:9px;color:var(--muted);margin-bottom:2px;">${v?Math.round(v/1000)+"k":""}</span><div style="width:100%;max-width:22px;height:${v?Math.max(4,Math.round(v/mx*80)):0}px;background:linear-gradient(180deg,var(--gold),var(--gold2));border-radius:5px 5px 0 0;"></div></div>`).join("")}</div><div style="display:flex;gap:4px;margin-top:5px;">${HAC_MONTHS.map(m=>`<span style="flex:1;text-align:center;font-size:10px;color:var(--muted2);">${m.slice(0,1)}</span>`).join("")}</div></div>`; })();
+  const exp = `<button class="glass" style="width:100%;padding:12px;font-size:13px;font-weight:700;border:none;margin-bottom:12px;" onclick="hacExportYear()">📊 Exporter le bilan ${yr} (Excel)</button>`;
+  return nav + cards + (data.length ? table + mchart + exp : `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans la rubrique HAC.</div>`);
+}
+function nf0h(n){ return MONEY_FMT.format(Math.round(+n||0)).replace(/[\u202f\u00a0]/g," "); }
+function hacExportYear(){
+  const yr = hacYear(), data = hacYearData();
+  if(!data.length){ alert("Aucun membre dans la rubrique HAC."); return; }
+  const head = ["Membre"].concat(HAC_MONTHS, ["Total payé","Dû à ce jour","Reste à payer"]);
+  const rows = [head];
+  data.forEach(r=>rows.push([String(r.m.name||"").trim()].concat(r.cells.map(c=>c.st.paid), [r.paid, r.due, r.late])));
+  const tot = ["Total"]; for(let i=0;i<12;i++) tot.push(data.reduce((t,r)=>t+r.cells[i].st.paid,0));
+  tot.push(data.reduce((t,r)=>t+r.paid,0), data.reduce((t,r)=>t+r.due,0), data.reduce((t,r)=>t+r.late,0)); rows.push(tot);
+  const det = [["Date","Membre","Mois concerné","Montant (FCFA)","Note","Enregistré par"]];
+  state.hacData.payments.filter(p=>String(p.month).startsWith(yr+"-")).slice().sort((a,b)=>String(a.paid_on).localeCompare(String(b.paid_on)))
+    .forEach(p=>det.push([fmtDateFr(String(p.paid_on).slice(0,10)), hacMemberName(p.member_id), ymLabel(p.month), +p.amount, p.note||"", p.created_by||""]));
+  downloadBlob(buildXlsx([{ name:"Cotisations " + yr, rows }, { name:"Paiements", rows:det }]), "hac-cotisations-" + yr + ".xlsx");
+}
+// ----- Peines et joies -----
+const HAC_KINDS = { peine:{ icon:"🕊️", label:"Peine", color:"#6B6485" }, joie:{ icon:"🎉", label:"Joie", color:"#0F7B4D" } };
+function hacCaseTotals(cid){
+  const pays = state.hacData.casePay.filter(p=>String(p.case_id)===String(cid));
+  const byMember = new Map();
+  pays.forEach(p=>byMember.set(String(p.member_id), (byMember.get(String(p.member_id))||0) + (+p.amount||0)));
+  return { total: pays.reduce((t,p)=>t+(+p.amount||0),0), byMember, count: byMember.size };
+}
+function openHacCase(id){
+  const c = id ? state.hacData.cases.find(x=>String(x.id)===String(id)) : null;
+  state.hac.modal = "case"; state.hac.err = "";
+  state.hac.form = c ? { id:c.id, kind:c.kind, title:c.title||"", date:String(c.case_date||"").slice(0,10), benef:c.beneficiary_id||"", expected:c.expected||"", note:c.note||"" }
+                     : { id:null, kind:"peine", title:"", date:exportDate(), benef:"", expected:"", note:"" };
+  render();
+}
+async function saveHacCase(){
+  const f = state.hac.form;
+  const kind = document.getElementById("hc-kind").value, title = document.getElementById("hc-title").value.trim();
+  const date = document.getElementById("hc-date").value, benef = document.getElementById("hc-benef").value;
+  const expected = +document.getElementById("hc-exp").value || null, note = document.getElementById("hc-note").value.trim();
+  if(!title || !date){ state.hac.err = "Indique un titre et une date."; render(); return; }
+  const body = { kind, title, case_date:date, beneficiary_id: benef || null, expected, note };
+  await hacRun(async()=>{
+    if(f.id) await sb(`hac_cases?id=eq.${f.id}`, { method:"PATCH", body: JSON.stringify(body) });
+    else await sb("hac_cases", { method:"POST", body: JSON.stringify([{ ...body, created_by: state.session.name }]) });
+  });
+}
+function openHacCaseDetail(id){ state.hac.caseId = id; state.hac.confirm = null; render(); window.scrollTo(0,0); }
+async function deleteHacCase(id){
+  if(state.hac.confirm !== id){ state.hac.confirm = id; render(); return; }
+  await hacRun(async()=>{ await sb(`hac_case_pay?case_id=eq.${id}`, { method:"DELETE" }); await sb(`hac_cases?id=eq.${id}`, { method:"DELETE" }); state.hac.caseId = null; });
+}
+function openHacCpay(cid, mid){
+  const c = state.hacData.cases.find(x=>String(x.id)===String(cid));
+  state.hac.modal = "cpay"; state.hac.err = "";
+  state.hac.form = { caseId:String(cid), mid:String(mid), amount: (c && c.expected) ? c.expected : "", date: exportDate(), note:"", editId:null };
+  render();
+}
+function editHacCpay(id){
+  const p = state.hacData.casePay.find(x=>String(x.id)===String(id)); if(!p) return;
+  state.hac.form = { caseId:String(p.case_id), mid:String(p.member_id), amount:p.amount, date:String(p.paid_on||"").slice(0,10), note:p.note||"", editId:p.id };
+  render();
+}
+async function saveHacCpay(){
+  const f = state.hac.form;
+  const amount = +document.getElementById("hq-amount").value, date = document.getElementById("hq-date").value || exportDate(), note = document.getElementById("hq-note").value.trim();
+  if(!(amount > 0)){ state.hac.err = "Indique un montant supérieur à 0."; render(); return; }
+  await hacRun(async()=>{
+    if(f.editId) await sb(`hac_case_pay?id=eq.${f.editId}`, { method:"PATCH", body: JSON.stringify({ amount, paid_on:date, note }) });
+    else await sb("hac_case_pay", { method:"POST", body: JSON.stringify([{ case_id:f.caseId, member_id:f.mid, amount, paid_on:date, note, created_by: state.session.name }]) });
+  });
+}
+async function delHacCpay(id){ if(!confirm("Supprimer cette participation ?")) return; const keep = state.hac.form; await hacRun(()=>sb(`hac_case_pay?id=eq.${id}`, { method:"DELETE" })); state.hac.modal = "cpay"; state.hac.form = keep; render(); }
+async function hacQuickCpay(cid, mid){
+  const c = state.hacData.cases.find(x=>String(x.id)===String(cid));
+  if(!c || !(+c.expected > 0)){ openHacCpay(cid, mid); return; }
+  await hacRun(()=>sb("hac_case_pay", { method:"POST", body: JSON.stringify([{ case_id:String(cid), member_id:String(mid), amount:+c.expected, paid_on:exportDate(), note:"", created_by: state.session.name }]) }));
+}
+function hacRemindCase(cid){
+  const c = state.hacData.cases.find(x=>String(x.id)===String(cid)); if(!c) return;
+  const t = hacCaseTotals(cid);
+  const list = hacMembers().filter(m=>!t.byMember.has(String(m.id)) && String(m.id)!==String(c.beneficiary_id) && waNumber(m.contact));
+  if(!list.length){ alert("Tout le monde a participé, ou aucun numéro valide."); return; }
+  state.waList = list; state.waLabel = "Participation : " + c.title; state.waGreet = ""; state.waSent = {};
+  state.waText = "Bonjour {nom}, le HAC organise une participation pour " + (c.kind==="peine" ? "la peine" : "la joie") + " suivante : " + c.title + " (" + fmtDateFr(String(c.case_date).slice(0,10)) + ")." + (+c.expected > 0 ? " Montant suggéré : " + money(c.expected) + "." : "") + " Merci pour votre soutien. Que Dieu vous bénisse !";
+  state.panel = "whatsapp"; render();
+}
+function hacCasesOfYear(){ const yr = hacYear(); return state.hacData.cases.filter(c=>String(c.case_date||"").startsWith(yr+"-")); }
+function renderHacCaseDetail(){
+  const c = state.hacData.cases.find(x=>String(x.id)===String(state.hac.caseId));
+  if(!c) return `<button onclick="setHacTab('pj')" style="background:none;border:none;color:var(--muted);font-size:13px;padding:0;">← Peines et joies</button>`;
+  const k = HAC_KINDS[c.kind] || HAC_KINDS.peine, t = hacCaseTotals(c.id), ms = hacMembers();
+  const eligible = ms.filter(m=>String(m.id)!==String(c.beneficiary_id));
+  const stat = (l,v,e) => `<div class="glass" style="flex:1;padding:10px 12px;min-width:0;"><div style="font-size:11px;color:var(--muted);">${l}</div><div class="font-display" style="font-size:16px;margin-top:2px;">${v}</div>${e?`<div style="font-size:11px;color:var(--muted2);margin-top:2px;">${e}</div>`:""}</div>`;
+  const partic = eligible.filter(m=>t.byMember.has(String(m.id))).length;
+  const rows = eligible.map(m=>{
+    const given = t.byMember.get(String(m.id)) || 0;
+    return `<div class="glass" style="padding:10px 12px;margin-bottom:8px;display:flex;align-items:center;gap:10px;">
+      <div onclick="openHacCpay('${c.id}','${m.id}')" style="flex:1;min-width:0;cursor:pointer;"><div style="font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.name)}</div><div style="font-size:11px;color:${given?"#0F7B4D":"var(--muted2)"};margin-top:2px;">${given ? "A participé : " + money(given) : "Pas encore participé"}</div></div>
+      ${given ? "" : `<button onclick="hacQuickCpay('${c.id}','${m.id}')" style="background:var(--teal);color:#0D2B28;border:none;border-radius:10px;padding:8px 10px;font-size:12px;font-weight:700;">✓ ${+c.expected>0 ? "Payé" : "Ajouter"}</button>`}
+      <button onclick="openHacCpay('${c.id}','${m.id}')" style="background:var(--inputbg);border:none;border-radius:10px;padding:8px 11px;font-size:14px;font-weight:700;">＋</button>
+    </div>`;
+  }).join("");
+  const confirming = state.hac.confirm === c.id;
+  return `<button onclick="setHacTab('pj')" style="background:none;border:none;color:var(--muted);font-size:13px;margin-bottom:12px;padding:0;">← Peines et joies</button>
+    <div class="glass" style="padding:14px;margin-bottom:12px;border-left:4px solid ${k.color};">
+      <div style="font-size:12px;font-weight:700;color:var(--muted);">${k.icon} ${k.label}</div>
+      <div class="font-display" style="font-size:17px;margin-top:2px;">${esc(c.title)}</div>
+      <div style="font-size:12px;color:var(--muted);margin-top:4px;">📅 ${esc(fmtDateFr(String(c.case_date).slice(0,10)))}${c.beneficiary_id ? " · Concerné : <b>" + esc(hacMemberName(c.beneficiary_id)) + "</b>" : ""}</div>
+      ${+c.expected>0 ? `<div style="font-size:12px;color:var(--muted);margin-top:2px;">Montant suggéré par membre : ${money(c.expected)}</div>` : ""}
+      ${c.note ? `<div style="font-size:12px;color:var(--muted);margin-top:6px;white-space:pre-wrap;">${esc(c.note)}</div>` : ""}
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;"><button onclick="openHacCase('${c.id}')" style="background:var(--inputbg);border:none;border-radius:10px;padding:8px 14px;font-size:12px;font-weight:700;color:var(--teal);">✏ Modifier</button>${confirming ? `<button onclick="deleteHacCase('${c.id}')" style="background:var(--coral);border:none;border-radius:10px;padding:8px 14px;font-size:12px;font-weight:700;color:#fff;">Confirmer la suppression</button>` : `<button onclick="deleteHacCase('${c.id}')" style="background:var(--inputbg);border:none;border-radius:10px;padding:8px 14px;font-size:12px;font-weight:700;color:var(--coral);">🗑 Supprimer</button>`}</div>
+    </div>
+    <div style="display:flex;gap:8px;margin-bottom:12px;">${stat("Total collecté", money(t.total))}${stat("Participants", partic + " / " + eligible.length, eligible.length ? Math.round(partic/eligible.length*100) + " %" : "")}</div>
+    ${partic < eligible.length ? `<button class="btn-teal" style="width:100%;margin-bottom:12px;" onclick="hacRemindCase('${c.id}')">💬 Relancer ceux qui n'ont pas participé</button>` : ""}
+    ${rows || `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans la rubrique HAC.</div>`}`;
+}
+function renderHacPJ(){
+  if(state.hac.caseId) return renderHacCaseDetail();
+  const yr = hacYear(), cases = hacCasesOfYear().slice().sort((a,b)=>String(b.case_date).localeCompare(String(a.case_date)));
+  const nav = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;"><button class="glass" onclick="hacYearShift(-1)" style="width:44px;height:44px;border:none;font-size:20px;">‹</button><div class="font-display" style="flex:1;text-align:center;font-size:18px;">${yr}</div><button class="glass" onclick="hacYearShift(1)" style="width:44px;height:44px;border:none;font-size:20px;">›</button></div>`;
+  const add = `<button class="btn-teal" style="width:100%;margin-bottom:12px;" onclick="openHacCase()">+ Nouveau cas (peine ou joie)</button>`;
+  const seg = (v,l)=>`<button onclick="setHacMode('${v}')" style="flex:1;border:none;border-radius:12px;padding:9px;font-size:12px;font-weight:700;${state.hac.pjMode===v?"background:#fff;color:#16112A;box-shadow:0 2px 8px rgba(43,30,90,0.12);":"background:transparent;color:var(--muted);"}">${l}</button>`;
+  const toggle = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:12px;">${seg("cas","Par cas")}${seg("mem","Par membre")}</div>`;
+  const totals = cases.map(c=>({ c, t: hacCaseTotals(c.id) }));
+  const sum = totals.reduce((t,x)=>t+x.t.total,0), sumP = totals.filter(x=>x.c.kind==="peine").reduce((t,x)=>t+x.t.total,0), sumJ = totals.filter(x=>x.c.kind==="joie").reduce((t,x)=>t+x.t.total,0);
+  const stat = (l,v,e) => `<div class="glass" style="flex:1;padding:10px 12px;min-width:0;"><div style="font-size:11px;color:var(--muted);">${l}</div><div class="font-display" style="font-size:15px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${v}</div>${e?`<div style="font-size:11px;color:var(--muted2);margin-top:2px;">${e}</div>`:""}</div>`;
+  const cards = `<div style="display:flex;gap:8px;margin-bottom:12px;">${stat("Cas", String(cases.length), cases.filter(c=>c.kind==="peine").length + " peines · " + cases.filter(c=>c.kind==="joie").length + " joies")}${stat("Total collecté", money(sum), sum ? "Peines " + Math.round(sumP/sum*100) + " % · Joies " + Math.round(sumJ/sum*100) + " %" : "")}</div>`;
+  const exp = `<button class="glass" style="width:100%;padding:12px;font-size:13px;font-weight:700;border:none;margin-bottom:12px;" onclick="hacExportCases()">📊 Exporter les peines et joies ${yr} (Excel)</button>`;
+  let body;
+  if(state.hac.pjMode === "mem"){
+    const ms = hacMembers();
+    const rows = ms.map(m=>{
+      let n = 0, tot = 0, eligibleCases = 0;
+      totals.forEach(({c,t})=>{ if(String(c.beneficiary_id)===String(m.id)) return; eligibleCases++; if(t.byMember.has(String(m.id))){ n++; tot += t.byMember.get(String(m.id)); } });
+      return { m, n, tot, eligibleCases };
+    });
+    body = `<div class="glass" style="overflow:hidden;"><div style="display:flex;gap:8px;padding:10px 14px 4px;font-size:11px;color:var(--muted2);"><span style="flex:1;">Membre</span><span style="min-width:50px;text-align:right;">Cas</span><span style="min-width:78px;text-align:right;">Versé</span></div>${rows.map(r=>`<div class="ledger-row" style="display:flex;align-items:center;gap:8px;padding:9px 14px;"><span style="flex:1;font-size:13px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.m.name)}</span><span style="min-width:50px;text-align:right;font-size:12px;color:${r.eligibleCases && r.n===r.eligibleCases ? "#0F7B4D" : "var(--muted)"};">${r.n}/${r.eligibleCases}</span><span style="min-width:78px;text-align:right;font-size:12px;font-weight:700;">${nf0h(r.tot)}</span></div>`).join("") || `<p style="padding:14px;font-size:13px;color:var(--muted);margin:0;">Aucun membre dans la rubrique HAC.</p>`}</div><p style="font-size:11px;color:var(--muted2);margin:8px 0 0;">« Cas » = nombre de cas auxquels le membre a participé sur le total des cas de l'année (le concerné n'est pas compté). Montants en FCFA.</p>`;
+  } else {
+    body = totals.length ? totals.map(({c,t})=>{
+      const k = HAC_KINDS[c.kind] || HAC_KINDS.peine;
+      return `<div onclick="openHacCaseDetail('${c.id}')" class="glass" style="padding:12px 14px;margin-bottom:8px;border-left:4px solid ${k.color};cursor:pointer;display:flex;align-items:center;gap:10px;"><div style="flex:1;min-width:0;"><div style="font-size:11px;font-weight:700;color:var(--muted);">${k.icon} ${k.label} · ${esc(fmtDateFr(String(c.case_date).slice(0,10)))}</div><div style="font-size:14px;font-weight:700;margin-top:2px;">${esc(c.title)}</div>${c.beneficiary_id ? `<div style="font-size:11px;color:var(--muted2);margin-top:2px;">Concerné : ${esc(hacMemberName(c.beneficiary_id))}</div>` : ""}</div><div style="text-align:right;"><div style="font-size:13px;font-weight:700;">${money(t.total)}</div><div style="font-size:11px;color:var(--muted2);">${t.count} participant${t.count>1?"s":""}</div></div><span style="color:var(--muted2);">›</span></div>`;
+    }).join("") : `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun cas en ${yr}. Ajoute une peine (décès, maladie…) ou une joie (mariage, naissance…).</div>`;
+  }
+  return nav + add + cards + toggle + body + (cases.length ? "<div style=\"height:12px;\"></div>" + exp : "");
+}
+function hacExportCases(){
+  const yr = hacYear(), cases = hacCasesOfYear().slice().sort((a,b)=>String(a.case_date).localeCompare(String(b.case_date)));
+  if(!cases.length){ alert("Aucun cas à exporter pour " + yr + "."); return; }
+  const ms = hacMembers();
+  const lines = [["Date","Type","Titre","Concerné","Total collecté (FCFA)","Participants","Membres concernés","% de participation"]];
+  const detail = [["Date","Cas","Membre","Montant (FCFA)","Date de versement","Note"]];
+  const perMember = new Map(ms.map(m=>[String(m.id), { name:String(m.name||"").trim(), n:0, tot:0, el:0 }]));
+  cases.forEach(c=>{
+    const t = hacCaseTotals(c.id), el = ms.filter(m=>String(m.id)!==String(c.beneficiary_id));
+    const partic = el.filter(m=>t.byMember.has(String(m.id))).length;
+    lines.push([fmtDateFr(String(c.case_date).slice(0,10)), (HAC_KINDS[c.kind]||HAC_KINDS.peine).label, c.title||"", c.beneficiary_id ? hacMemberName(c.beneficiary_id) : "", t.total, partic, el.length, el.length ? Math.round(partic/el.length*100) + " %" : ""]);
+    el.forEach(m=>{ const pm = perMember.get(String(m.id)); pm.el++; if(t.byMember.has(String(m.id))){ pm.n++; pm.tot += t.byMember.get(String(m.id)); } });
+    state.hacData.casePay.filter(p=>String(p.case_id)===String(c.id)).forEach(p=>detail.push([fmtDateFr(String(c.case_date).slice(0,10)), c.title||"", hacMemberName(p.member_id), +p.amount, fmtDateFr(String(p.paid_on).slice(0,10)), p.note||""]));
+  });
+  const mem = [["Membre","Cas auxquels il a participé","Cas de l'année","Total versé (FCFA)","% de participation"]];
+  Array.from(perMember.values()).forEach(x=>mem.push([x.name, x.n, x.el, x.tot, x.el ? Math.round(x.n/x.el*100) + " %" : ""]));
+  downloadBlob(buildXlsx([{ name:"Cas " + yr, rows:lines }, { name:"Par membre", rows:mem }, { name:"Détail", rows:detail }]), "hac-peines-et-joies-" + yr + ".xlsx");
+}
+// ----- Réglages -----
+async function saveHacConfig(){
+  const montant = document.getElementById("hs-montant").value.trim(), debut = document.getElementById("hs-debut").value;
+  const rows = [{ key:"montant", value: String(Math.max(0, +montant || 0)) }];
+  if(debut) rows.push({ key:"debut", value: debut });
+  await hacRun(()=>sb("hac_config?on_conflict=key", { method:"POST", prefer:"resolution=merge-duplicates,return=minimal", body: JSON.stringify(rows) }));
+}
+async function saveHacAmount(mid, val){
+  const v = String(val).trim();
+  await hacRun(async()=>{
+    if(v === "") await sb(`hac_amounts?member_id=eq.${encodeURIComponent(String(mid))}`, { method:"DELETE" });
+    else await sb("hac_amounts?on_conflict=member_id", { method:"POST", prefer:"resolution=merge-duplicates,return=minimal", body: JSON.stringify([{ member_id:String(mid), amount: Math.max(0, +v || 0) }]) });
+  });
+}
+function renderHacConfig(){
+  const ms = hacMembers();
+  return `<div class="glass" style="padding:14px;margin-bottom:12px;">
+      <div class="font-display" style="font-size:14px;margin-bottom:10px;">Cotisation mensuelle</div>
+      <label class="label">Montant par membre (FCFA)</label><input id="hs-montant" type="number" min="0" inputmode="numeric" value="${hacDefaultAmount() || ""}" placeholder="Ex. : 1000" />
+      <label class="label" style="margin-top:10px;display:block;">Cotisations dues à partir de</label><input id="hs-debut" type="month" value="${esc(hacStart())}" />
+      <p style="font-size:11px;color:var(--muted2);margin:8px 0 12px;">Les mois avant cette date ne comptent pas comme impayés.</p>
+      <button class="btn-teal" style="width:100%;" onclick="saveHacConfig()">Enregistrer</button>
+    </div>
+    <div class="glass" style="padding:14px;">
+      <div class="font-display" style="font-size:14px;margin-bottom:4px;">Montant par membre (facultatif)</div>
+      <p style="font-size:11px;color:var(--muted2);margin:0 0 10px;">Laisse vide pour appliquer le montant général. Mets <b>0</b> pour dispenser un membre de la cotisation.</p>
+      ${ms.map(m=>`<div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;"><span style="flex:1;font-size:13px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.name)}</span><input type="number" min="0" inputmode="numeric" value="${state.hacData.amounts[String(m.id)] !== undefined ? state.hacData.amounts[String(m.id)] : ""}" placeholder="${hacDefaultAmount() || "—"}" onchange="saveHacAmount('${m.id}', this.value)" style="width:110px;text-align:right;" /></div>`).join("") || `<p style="font-size:13px;color:var(--muted);margin:0;">Aucun membre dans la rubrique HAC.</p>`}
+    </div>`;
+}
+// ----- Fenêtres (paiement, cas, participation) -----
+function renderHacModal(){
+  const h = state.hac, f = h.form;
+  if(!f) return "";
+  const err = h.err ? `<p style="color:var(--coral);font-size:13px;margin:0 0 10px;">${esc(h.err)}</p>` : "";
+  const wrap = (title, inner, save) => `<div class="modal-overlay"><div class="modal-panel glass-strong"><div class="modal-body"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;"><h2 class="font-display" style="font-size:18px;margin:0;">${title}</h2><button onclick="hacCloseModal()" style="background:none;border:none;color:var(--muted);font-size:18px;">✕</button></div>${err}${inner}</div><div class="modal-footer"><button class="btn-teal" style="width:100%" onclick="${save}">Enregistrer</button></div></div></div>`;
+  if(h.modal === "pay"){
+    const list = state.hacData.payments.filter(p=>String(p.member_id)===f.mid && p.month===f.month);
+    return wrap("Cotisation — " + esc(hacMemberName(f.mid)), `
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div><label class="label">Mois concerné</label><input id="hp-month" type="month" value="${esc(f.month)}" /></div>
+        <div><label class="label">Montant versé (FCFA)</label><input id="hp-amount" type="number" min="1" inputmode="numeric" value="${esc(f.amount)}" /></div>
+        <div><label class="label">Date du versement</label><input id="hp-date" type="date" value="${esc(f.date)}" /></div>
+        <div><label class="label">Note (facultatif)</label><input id="hp-note" value="${esc(f.note)}" /></div>
+        ${list.length ? `<div><div class="label">Déjà enregistré pour ${esc(ymLabel(f.month))}</div>${list.map(p=>`<div style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:13px;"><span style="flex:1;">${esc(money(p.amount))} · ${esc(fmtDateFr(String(p.paid_on).slice(0,10)))}${p.note?" · "+esc(p.note):""}</span><button onclick="editHacPay('${p.id}')" style="background:none;border:none;color:var(--teal);">✏</button><button onclick="delHacPay('${p.id}')" style="background:none;border:none;color:var(--coral);">🗑</button></div>`).join("")}</div>` : ""}
+      </div>`, "saveHacPay()");
+  }
+  if(h.modal === "case"){
+    const ms = hacMembers();
+    return wrap(f.id ? "Modifier le cas" : "Nouveau cas", `
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div><label class="label">Type</label><select id="hc-kind" style="color:var(--text);background:var(--inputbg);border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:14px;width:100%;font-family:inherit;"><option value="peine" ${f.kind==="peine"?"selected":""}>🕊️ Peine (décès, maladie…)</option><option value="joie" ${f.kind==="joie"?"selected":""}>🎉 Joie (mariage, naissance…)</option></select></div>
+        <div><label class="label">Titre *</label><input id="hc-title" value="${esc(f.title)}" placeholder="Ex. : Décès de la mère de Frère Koffi" /></div>
+        <div><label class="label">Date *</label><input id="hc-date" type="date" value="${esc(f.date)}" /></div>
+        <div><label class="label">Membre concerné (facultatif)</label><select id="hc-benef" style="color:var(--text);background:var(--inputbg);border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:14px;width:100%;font-family:inherit;"><option value="">— Aucun / autre personne —</option>${ms.map(m=>`<option value="${m.id}" ${String(f.benef)===String(m.id)?"selected":""}>${esc(m.name)}</option>`).join("")}</select></div>
+        <div><label class="label">Montant suggéré par membre (facultatif)</label><input id="hc-exp" type="number" min="0" inputmode="numeric" value="${esc(f.expected)}" /></div>
+        <div><label class="label">Note (facultatif)</label><textarea id="hc-note" rows="2">${esc(f.note)}</textarea></div>
+      </div>`, "saveHacCase()");
+  }
+  if(h.modal === "cpay"){
+    const c = state.hacData.cases.find(x=>String(x.id)===f.caseId);
+    const list = state.hacData.casePay.filter(p=>String(p.case_id)===f.caseId && String(p.member_id)===f.mid);
+    return wrap("Participation — " + esc(hacMemberName(f.mid)), `
+      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">${c ? esc(c.title) : ""}</p>
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div><label class="label">Montant versé (FCFA)</label><input id="hq-amount" type="number" min="1" inputmode="numeric" value="${esc(f.amount)}" /></div>
+        <div><label class="label">Date du versement</label><input id="hq-date" type="date" value="${esc(f.date)}" /></div>
+        <div><label class="label">Note (facultatif)</label><input id="hq-note" value="${esc(f.note)}" /></div>
+        ${list.length ? `<div><div class="label">Déjà enregistré</div>${list.map(p=>`<div style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:13px;"><span style="flex:1;">${esc(money(p.amount))} · ${esc(fmtDateFr(String(p.paid_on).slice(0,10)))}${p.note?" · "+esc(p.note):""}</span><button onclick="editHacCpay('${p.id}')" style="background:none;border:none;color:var(--teal);">✏</button><button onclick="delHacCpay('${p.id}')" style="background:none;border:none;color:var(--coral);">🗑</button></div>`).join("")}</div>` : ""}
+      </div>`, "saveHacCpay()");
+  }
+  return "";
+}
+function renderHacHome(){
+  const h = state.hac;
+  const back = `<button onclick="closeHac()" style="background:none;border:none;color:var(--muted);font-size:13px;margin-bottom:16px;padding:0;">← Membres du HAC</button>`;
+  if(!state.hacData.ready) return back + `<div class="glass" style="padding:18px;"><p class="font-display" style="font-size:16px;margin:0 0 6px;">💰 Cotisations, peines et joies</p><p style="font-size:13px;color:var(--muted);margin:0 0 8px;">Cette section n'est pas encore activée sur le serveur.</p><p style="font-size:12px;color:var(--muted2);margin:0;">Lance le fichier <b>cotisations-hac.sql</b> dans Supabase (projet zika-database), puis recharge l'appli.</p></div>`;
+  const seg = (v,l)=>`<button onclick="setHacTab('${v}')" style="flex:1;border:none;border-radius:12px;padding:10px 2px;font-size:12px;font-weight:700;${h.tab===v?"background:#fff;color:#16112A;box-shadow:0 2px 8px rgba(43,30,90,0.12);":"background:transparent;color:var(--muted);"}">${l}</button>`;
+  const tabs = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:14px;">${seg("cot","Mois")}${seg("an","Année")}${seg("pj","Peines et joies")}${seg("cfg","Réglages")}</div>`;
+  const body = h.tab==="an" ? renderHacYear() : h.tab==="pj" ? renderHacPJ() : h.tab==="cfg" ? renderHacConfig() : renderHacMonth();
+  return back + `<div class="font-display" style="font-size:17px;margin-bottom:12px;">💰 HAC — Cotisations, peines et joies</div>` + tabs + body;
 }
 
 function openNewActivity(){
@@ -1326,14 +1883,13 @@ function onPhotoSelected(event){
 }
 
 // ---- Doublons : un même nom ne peut pas être enregistré deux fois dans la même rubrique ----
-function tokensKey(name){ return personKey(name).split(" ").filter(Boolean).sort().join(" "); }
 function currentMemberDupe(name){
   const k = tokensKey(name);
   if(!k) return null;
   const editing = state.editingMemberId ? state.members.find(m=>String(m.id)===String(state.editingMemberId)) : null;
   if(editing && tokensKey(editing.name) === k) return null; // nom inchangé : on laisse modifier la fiche
   const deptId = editing ? editing.dept_id : state.selectedDept;
-  return state.members.find(m=> m.dept_id===deptId && (!editing || String(m.id)!==String(editing.id)) && tokensKey(m.name)===k) || null;
+  return state.members.find(m=> m.dept_id===deptId && (!editing || String(m.id)!==String(editing.id)) && sameName(m.name, name)) || null;
 }
 function checkMemberDupe(){
   const input = document.getElementById("mf-name"), box = document.getElementById("mf-dupe"), btn = document.getElementById("mf-save");
@@ -1385,8 +1941,8 @@ async function handleSaveMember(){
     }
     // Même personne dans plusieurs rubriques : la situation matrimoniale reste identique partout
     if(form.marital_status){
-      const key = tokensKey(name);
-      const others = state.members.filter(m=> tokensKey(m.name)===key && String(m.id)!==String(state.editingMemberId) && m.marital_status!==form.marital_status);
+      const key = personId(name);
+      const others = state.members.filter(m=> (sameName(m.name, name) || personId(m.name)===key) && String(m.id)!==String(state.editingMemberId) && m.marital_status!==form.marital_status);
       for(const o of others){
         await sb(`members?id=eq.${o.id}`, { method:"PATCH", body: JSON.stringify({ marital_status: form.marital_status }) });
       }
@@ -1416,7 +1972,7 @@ async function handleDeleteDept(id){
 }
 
 function selectDept(id){ state.selectedDept = id; state.query=""; render(); }
-function backToDepts(){ state.selectedDept = null; render(); }
+function backToDepts(){ state.selectedDept = null; state.hac.open = false; render(); }
 
 // ---------------- RENDER ----------------
 function render(){
@@ -1526,6 +2082,10 @@ function renderMain(){
           <span style="color:var(--muted2)">›</span>
         </button>`;
       }).join("")}</div>`;
+  } else if(state.tab === "rubriques" && state.selectedDept && isHacDept(state.selectedDept) && state.hac.open){
+    body = `
+      <button onclick="backToDepts()" style="background:none;border:none;color:var(--muted);font-size:13px;margin-bottom:8px;padding:0;">← Toutes les rubriques</button>
+      ${renderHacHome()}`;
   } else if(state.tab === "rubriques" && state.selectedDept){
     const list = deptMembers(state.selectedDept);
     body = `
@@ -1533,6 +2093,7 @@ function renderMain(){
       <div class="glass" style="display:flex;align-items:center;gap:8px;padding:12px 14px;margin-bottom:16px;">
         <span>🔍</span><input id="search-input" placeholder="Chercher un nom, un lieu, une fonction..." value="${esc(state.query)}" style="background:transparent;border:none;padding:4px;" oninput="state.query=this.value; renderMainListOnly();" />
       </div>
+      ${isHacDept(state.selectedDept) ? `<button onclick="openHac()" style="width:100%;margin-bottom:10px;border:none;border-radius:16px;padding:14px;font-size:14px;font-weight:700;color:#16112A;background:linear-gradient(135deg,var(--gold),var(--gold2));">💰 Cotisations, peines et joies</button>` : ""}
       <button class="btn-teal" style="width:100%;margin-bottom:10px;" onclick="openWhatsAppGroup()">📱 Message groupé WhatsApp</button>
       <div style="display:flex;gap:8px;margin-bottom:16px;">
         <button class="glass" style="flex:1;padding:12px;font-size:13px;font-weight:700;border:none;" onclick="exportDeptExcel()">📊 Exporter Excel</button>
@@ -1575,6 +2136,10 @@ function renderMain(){
       <div style="margin-bottom:20px;">
         <h2 class="font-display" style="font-size:13px;color:var(--muted);margin:0 0 8px;">Situation matrimoniale</h2>
         ${renderMaritalStats()}
+      </div>
+      <div style="margin-bottom:20px;">
+        <h2 class="font-display" style="font-size:13px;color:var(--muted);margin:0 0 8px;">Personnes regroupées</h2>
+        ${renderPersonGroups()}
       </div>
       <div style="margin-bottom:20px;">
         <h2 class="font-display" style="font-size:13px;color:var(--muted);margin:0 0 8px;">Fiches incomplètes ${incompleteList.length>0?`(${incompleteList.length})`:""}</h2>
@@ -1661,7 +2226,7 @@ function renderMain(){
       ${body}
     </div>
 
-    ${state.tab==="rubriques" && state.selectedDept ? `<button class="fab" onclick="openNewMember('${state.selectedDept}')">+</button>` : ""}
+    ${state.tab==="rubriques" && state.selectedDept && !(isHacDept(state.selectedDept) && state.hac.open) ? `<button class="fab" onclick="openNewMember('${state.selectedDept}')">+</button>` : ""}
     ${state.tab==="rubriques" && !state.selectedDept && isMain ? `<button class="fab" onclick="openNewDept()">📁</button>` : ""}
 
     <nav class="nav glass-strong">
@@ -1681,6 +2246,7 @@ function renderMain(){
     ${state.activityPanel ? renderActivityModal() : ""}
     ${state.typesPanel ? renderTypesModal() : ""}
     ${state.announceId ? renderAnnounceModal() : ""}
+    ${state.hac.modal ? renderHacModal() : ""}
     ${state.eventPanel ? renderEventModal() : ""}
     ${state.adminPanel ? renderAdminModal() : ""}
     ${state.detailMember ? renderMemberDetailModal() : ""}
@@ -1885,9 +2451,9 @@ function exportAllMembersExcel(){
   const sheets = [{ name:"Tous les membres", rows: all }];
   // Une ligne par personne, même si elle est dans plusieurs rubriques
   const deptsOf = new Map();
-  state.members.forEach(m=>{ if(!isPersonDept(m.dept_id)) return; const k = tokensKey(m.name); if(!k) return; if(!deptsOf.has(k)) deptsOf.set(k, new Set()); deptsOf.get(k).add(deptName(m.dept_id)); });
+  state.members.forEach(m=>{ if(!isPersonDept(m.dept_id)) return; const k = personId(m.name); if(!k) return; if(!deptsOf.has(k)) deptsOf.set(k, new Set()); deptsOf.get(k).add(deptName(m.dept_id)); });
   const uniq = [["N°","Nom","Rubriques","Fonction","Lieu d'habitation","Contact","Sexe","Situation matrimoniale"]];
-  uniqueMembers().sort(byName).forEach((m,i)=> uniq.push([i+1, (m.name||"").trim(), Array.from(deptsOf.get(tokensKey(m.name))||[]).sort((a,b)=>a.localeCompare(b,"fr")).join(", "), (m.role||"").trim(), (m.location||"").trim(), (m.contact||"").trim(), sx(m.gender), maritalLabel(m.marital_status)]));
+  uniqueMembers().sort(byName).forEach((m,i)=> uniq.push([i+1, (m.name||"").trim(), Array.from(deptsOf.get(personId(m.name))||[]).sort((a,b)=>a.localeCompare(b,"fr")).join(", "), (m.role||"").trim(), (m.location||"").trim(), (m.contact||"").trim(), sx(m.gender), maritalLabel(m.marital_status)]));
   sheets.push({ name:"Personnes uniques", rows: uniq });
   state.departments.slice().sort((a,b)=>(a.name||"").localeCompare(b.name||"","fr")).forEach(d=>{
     const list = sorted.filter(m=>m.dept_id===d.id);
