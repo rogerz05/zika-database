@@ -1408,10 +1408,11 @@ function renderHacMonth(){
   const list = rows.map(({m,st})=>{
     const c = chip(st.k);
     const canPay = st.due > 0 && st.paid < st.due;
-    return `<div class="glass" style="padding:10px 12px;margin-bottom:8px;display:flex;align-items:center;gap:10px;">
-      <div onclick="openHacPay('${m.id}','${ym}')" style="flex:1;min-width:0;cursor:pointer;"><div style="font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.name)}</div><div style="font-size:11px;color:var(--muted2);margin-top:2px;">${st.due ? money(st.paid) + " sur " + money(st.due) : (st.paid ? money(st.paid) + " versés" : "Hors cotisation")}</div></div>
+    return `<div class="glass" style="padding:10px 12px;margin-bottom:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div onclick="openHacPay('${m.id}','${ym}')" style="flex:1 1 130px;min-width:0;cursor:pointer;"><div style="font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.name)}</div><div style="font-size:11px;color:var(--muted2);margin-top:2px;">${st.due ? money(st.paid) + " sur " + money(st.due) : (st.paid ? money(st.paid) + " versés" : "Hors cotisation")}</div></div>
       <span style="font-size:11px;font-weight:700;border-radius:99px;padding:3px 9px;background:${c[1]};color:${c[2]};">${c[0]}</span>
       ${canPay ? `<button onclick="hacQuickPay('${m.id}','${ym}')" style="background:var(--teal);color:#0D2B28;border:none;border-radius:10px;padding:8px 10px;font-size:12px;font-weight:700;">✓ Payé</button>` : ""}
+      ${st.paid > 0 ? `<button onclick="hacUndoPay('${m.id}','${ym}')" style="background:var(--inputbg);color:var(--coral);border:none;border-radius:10px;padding:8px 10px;font-size:12px;font-weight:700;">↩ Annuler</button>` : ""}
       <button onclick="openHacPay('${m.id}','${ym}')" style="background:var(--inputbg);border:none;border-radius:10px;padding:8px 11px;font-size:14px;font-weight:700;">＋</button>
     </div>`;
   }).join("");
@@ -1478,6 +1479,23 @@ function hacCaseTotals(cid){
   const byMember = new Map();
   pays.forEach(p=>byMember.set(String(p.member_id), (byMember.get(String(p.member_id))||0) + (+p.amount||0)));
   return { total: pays.reduce((t,p)=>t+(+p.amount||0),0), byMember, count: byMember.size };
+}
+// ----- Annuler un « Payé » coché par erreur -----
+async function hacUndoPay(mid, ym){
+  const list = state.hacData.payments.filter(p=>String(p.member_id)===String(mid) && p.month===ym)
+    .sort((a,b)=>String(b.created_at||b.paid_on).localeCompare(String(a.created_at||a.paid_on)));
+  if(!list.length) return;
+  const p = list[0];
+  if(!confirm("Annuler le versement de " + money(p.amount) + " de " + hacMemberName(mid) + " pour " + ymLabel(ym) + " ?\nLe membre repassera en impayé" + (list.length>1 ? " (il reste " + (list.length-1) + " autre(s) versement(s))" : "") + ".")) return;
+  await hacRun(()=>sb(`hac_payments?id=eq.${p.id}`, { method:"DELETE" }));
+}
+async function hacUndoCpay(cid, mid){
+  const list = state.hacData.casePay.filter(p=>String(p.case_id)===String(cid) && String(p.member_id)===String(mid))
+    .sort((a,b)=>String(b.created_at||b.paid_on).localeCompare(String(a.created_at||a.paid_on)));
+  if(!list.length) return;
+  const p = list[0];
+  if(!confirm("Annuler la participation de " + money(p.amount) + " de " + hacMemberName(mid) + " ?\nLe membre repassera en « pas encore participé ».")) return;
+  await hacRun(()=>sb(`hac_case_pay?id=eq.${p.id}`, { method:"DELETE" }));
 }
 function openHacCase(id){
   const c = id ? state.hacData.cases.find(x=>String(x.id)===String(id)) : null;
@@ -1548,9 +1566,9 @@ function renderHacCaseDetail(){
   const partic = eligible.filter(m=>t.byMember.has(String(m.id))).length;
   const rows = eligible.map(m=>{
     const given = t.byMember.get(String(m.id)) || 0;
-    return `<div class="glass" style="padding:10px 12px;margin-bottom:8px;display:flex;align-items:center;gap:10px;">
-      <div onclick="openHacCpay('${c.id}','${m.id}')" style="flex:1;min-width:0;cursor:pointer;"><div style="font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.name)}</div><div style="font-size:11px;color:${given?"#0F7B4D":"var(--muted2)"};margin-top:2px;">${given ? "A participé : " + money(given) : "Pas encore participé"}</div></div>
-      ${given ? "" : `<button onclick="hacQuickCpay('${c.id}','${m.id}')" style="background:var(--teal);color:#0D2B28;border:none;border-radius:10px;padding:8px 10px;font-size:12px;font-weight:700;">✓ ${+c.expected>0 ? "Payé" : "Ajouter"}</button>`}
+    return `<div class="glass" style="padding:10px 12px;margin-bottom:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div onclick="openHacCpay('${c.id}','${m.id}')" style="flex:1 1 130px;min-width:0;cursor:pointer;"><div style="font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.name)}</div><div style="font-size:11px;color:${given?"#0F7B4D":"var(--muted2)"};margin-top:2px;">${given ? "A participé : " + money(given) : "Pas encore participé"}</div></div>
+      ${given ? `<button onclick="hacUndoCpay('${c.id}','${m.id}')" style="background:var(--inputbg);color:var(--coral);border:none;border-radius:10px;padding:8px 10px;font-size:12px;font-weight:700;">↩ Annuler</button>` : `<button onclick="hacQuickCpay('${c.id}','${m.id}')" style="background:var(--teal);color:#0D2B28;border:none;border-radius:10px;padding:8px 10px;font-size:12px;font-weight:700;">✓ ${+c.expected>0 ? "Payé" : "Ajouter"}</button>`}
       <button onclick="openHacCpay('${c.id}','${m.id}')" style="background:var(--inputbg);border:none;border-radius:10px;padding:8px 11px;font-size:14px;font-weight:700;">＋</button>
     </div>`;
   }).join("");
@@ -1592,7 +1610,7 @@ function renderHacPJ(){
   } else {
     body = totals.length ? totals.map(({c,t})=>{
       const k = HAC_KINDS[c.kind] || HAC_KINDS.peine;
-      return `<div onclick="openHacCaseDetail('${c.id}')" class="glass" style="padding:12px 14px;margin-bottom:8px;border-left:4px solid ${k.color};cursor:pointer;display:flex;align-items:center;gap:10px;"><div style="flex:1;min-width:0;"><div style="font-size:11px;font-weight:700;color:var(--muted);">${k.icon} ${k.label} · ${esc(fmtDateFr(String(c.case_date).slice(0,10)))}</div><div style="font-size:14px;font-weight:700;margin-top:2px;">${esc(c.title)}</div>${c.beneficiary_id ? `<div style="font-size:11px;color:var(--muted2);margin-top:2px;">Concerné : ${esc(hacMemberName(c.beneficiary_id))}</div>` : ""}</div><div style="text-align:right;"><div style="font-size:13px;font-weight:700;">${money(t.total)}</div><div style="font-size:11px;color:var(--muted2);">${t.count} participant${t.count>1?"s":""}</div></div><span style="color:var(--muted2);">›</span></div>`;
+      return `<div onclick="openHacCaseDetail('${c.id}')" class="glass" style="padding:12px 14px;margin-bottom:8px;border-left:4px solid ${k.color};cursor:pointer;display:flex;align-items:center;gap:10px;"><div style="flex:1;min-width:0;"><div style="font-size:11px;font-weight:700;color:var(--muted);">${k.icon} ${k.label} · ${esc(fmtDateFr(String(c.case_date).slice(0,10)))}</div><div style="font-size:14px;font-weight:700;margin-top:2px;">${esc(c.title)}</div>${c.beneficiary_id ? `<div style="font-size:11px;color:var(--muted2);margin-top:2px;">Concerné : ${esc(hacMemberName(c.beneficiary_id))}</div>` : ""}</div><div style="text-align:right;"><div style="font-size:13px;font-weight:700;">${money(t.total)}</div><div style="font-size:11px;color:var(--muted2);">${t.count} participant${t.count>1?"s":""}</div></div><button onclick="event.stopPropagation();openHacCase('${c.id}')" style="background:var(--inputbg);border:none;border-radius:10px;padding:8px 10px;font-size:12px;font-weight:700;color:var(--teal);">✏ Modifier</button></div>`;
     }).join("") : `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun cas en ${yr}. Ajoute une peine (décès, maladie…) ou une joie (mariage, naissance…).</div>`;
   }
   return nav + add + cards + toggle + body + (cases.length ? "<div style=\"height:12px;\"></div>" + exp : "");
@@ -1658,7 +1676,7 @@ function renderHacModal(){
         <div><label class="label">Montant versé (FCFA)</label><input id="hp-amount" type="number" min="1" inputmode="numeric" value="${esc(f.amount)}" /></div>
         <div><label class="label">Date du versement</label><input id="hp-date" type="date" value="${esc(f.date)}" /></div>
         <div><label class="label">Note (facultatif)</label><input id="hp-note" value="${esc(f.note)}" /></div>
-        ${list.length ? `<div><div class="label">Déjà enregistré pour ${esc(ymLabel(f.month))}</div>${list.map(p=>`<div style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:13px;"><span style="flex:1;">${esc(money(p.amount))} · ${esc(fmtDateFr(String(p.paid_on).slice(0,10)))}${p.note?" · "+esc(p.note):""}</span><button onclick="editHacPay('${p.id}')" style="background:none;border:none;color:var(--teal);">✏</button><button onclick="delHacPay('${p.id}')" style="background:none;border:none;color:var(--coral);">🗑</button></div>`).join("")}</div>` : ""}
+        ${list.length ? `<div><div class="label">Déjà enregistré pour ${esc(ymLabel(f.month))}</div>${list.map(p=>`<div style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:13px;"><span style="flex:1;">${esc(money(p.amount))} · ${esc(fmtDateFr(String(p.paid_on).slice(0,10)))}${p.note?" · "+esc(p.note):""}</span><button onclick="editHacPay('${p.id}')" style="background:var(--inputbg);border:none;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;color:var(--teal);">✏ Modifier</button><button onclick="delHacPay('${p.id}')" style="background:var(--inputbg);border:none;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;color:var(--coral);">🗑 Supprimer</button></div>`).join("")}</div>` : ""}
       </div>`, "saveHacPay()");
   }
   if(h.modal === "case"){
@@ -1682,7 +1700,7 @@ function renderHacModal(){
         <div><label class="label">Montant versé (FCFA)</label><input id="hq-amount" type="number" min="1" inputmode="numeric" value="${esc(f.amount)}" /></div>
         <div><label class="label">Date du versement</label><input id="hq-date" type="date" value="${esc(f.date)}" /></div>
         <div><label class="label">Note (facultatif)</label><input id="hq-note" value="${esc(f.note)}" /></div>
-        ${list.length ? `<div><div class="label">Déjà enregistré</div>${list.map(p=>`<div style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:13px;"><span style="flex:1;">${esc(money(p.amount))} · ${esc(fmtDateFr(String(p.paid_on).slice(0,10)))}${p.note?" · "+esc(p.note):""}</span><button onclick="editHacCpay('${p.id}')" style="background:none;border:none;color:var(--teal);">✏</button><button onclick="delHacCpay('${p.id}')" style="background:none;border:none;color:var(--coral);">🗑</button></div>`).join("")}</div>` : ""}
+        ${list.length ? `<div><div class="label">Déjà enregistré</div>${list.map(p=>`<div style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:13px;"><span style="flex:1;">${esc(money(p.amount))} · ${esc(fmtDateFr(String(p.paid_on).slice(0,10)))}${p.note?" · "+esc(p.note):""}</span><button onclick="editHacCpay('${p.id}')" style="background:var(--inputbg);border:none;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;color:var(--teal);">✏ Modifier</button><button onclick="delHacCpay('${p.id}')" style="background:var(--inputbg);border:none;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;color:var(--coral);">🗑 Supprimer</button></div>`).join("")}</div>` : ""}
       </div>`, "saveHacCpay()");
   }
   return "";
