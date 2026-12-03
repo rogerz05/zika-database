@@ -1191,6 +1191,7 @@ function goSearch(kind, val){
   state.sq = ""; state.sLoc = ""; state.sMar = ""; state.sSex = ""; state.sDept = "";
   if(kind === "loc") state.sLoc = val;
   if(kind === "mar") state.sMar = val;
+  if(kind === "dept") state.sDept = val;
   state.tab = "recherche"; render(); window.scrollTo(0,0);
 }
 function updateSearchResults(){ const el = document.getElementById("sr-results"); if(el) el.innerHTML = renderSearchResults(); }
@@ -1716,6 +1717,56 @@ function renderHacHome(){
   return back + `<div class="font-display" style="font-size:17px;margin-bottom:12px;">💰 HAC — Cotisations, peines et joies</div>` + tabs + body;
 }
 
+// ---------------- EFFECTIF PAR RUBRIQUE (nombre de personnes) ----------------
+function rubriqueStats(){
+  const U = new Map(uniqueMembers().map(m=>[personId(m.name), m]));
+  const sets = new Map();
+  state.members.forEach(m=>{
+    const id = personId(m.name); if(!id) return;
+    if(!sets.has(m.dept_id)) sets.set(m.dept_id, new Map());
+    if(!sets.get(m.dept_id).has(id)) sets.get(m.dept_id).set(id, m);
+  });
+  const rows = state.departments.map(d=>{
+    let men = 0, women = 0, other = 0;
+    const people = sets.get(d.id) || new Map();
+    people.forEach((row,id)=>{
+      const g = (U.get(id) || row).gender;
+      if(g==="homme") men++; else if(g==="femme") women++; else other++;
+    });
+    return { dept:d, count:people.size, men, women, other, counted: isPersonDept(d.id) };
+  }).sort((a,b)=>b.count-a.count || NAME_COLLATOR.compare(a.dept.name,b.dept.name));
+  // personnes présentes dans plusieurs rubriques
+  const combos = new Map(); let multi = 0;
+  Array.from(canon().groups.values()).forEach(g=>{
+    if(g.depts.length > 1){ multi++; const k = g.depts.slice().sort((a,b)=>NAME_COLLATOR.compare(a,b)).join(" + "); combos.set(k, (combos.get(k)||0) + 1); }
+  });
+  return { rows, total: uniqueMembers().length, multi, combos: Array.from(combos.entries()).sort((a,b)=>b[1]-a[1]) };
+}
+function renderRubriqueStats(){
+  const { rows, total, multi, combos } = rubriqueStats();
+  const shown = rows.filter(r=>r.count>0 || r.counted);
+  if(!shown.length) return `<div class="glass" style="padding:16px;"><p style="font-size:14px;color:var(--muted);margin:0;">Aucun membre enregistré.</p></div>`;
+  const mx = Math.max(1, ...shown.map(r=>r.count));
+  const rowsHtml = shown.map(r=>{
+    const share = total && r.counted ? Math.round(r.count/total*100) : null;
+    const tap = r.counted && r.count > 0 ? ` onclick='goSearch("dept", ${attrJs(r.dept.id)})' style="cursor:pointer;padding:12px 14px;"` : ` style="padding:12px 14px;"`;
+    return `<div class="ledger-row"${tap}>
+      <div style="display:flex;align-items:baseline;gap:8px;">
+        <span style="flex:1;font-size:14px;font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.dept.name)}${r.counted && r.count>0 ? ' <span style="color:var(--muted2);font-weight:400;">›</span>' : ""}</span>
+        <span class="font-display" style="font-size:20px;">${r.count}</span>
+        <span style="font-size:11px;color:var(--muted2);min-width:34px;text-align:right;">${share===null ? "" : share + " %"}</span>
+      </div>
+      <div style="height:8px;border-radius:99px;background:var(--inputbg);overflow:hidden;margin:7px 0 5px;"><div style="height:100%;width:${r.count/mx*100}%;background:linear-gradient(90deg,var(--gold),var(--gold2));border-radius:99px;"></div></div>
+      <div style="display:flex;gap:12px;font-size:11px;color:var(--muted);"><span style="color:var(--blue);">${r.men} H</span><span style="color:var(--coral);">${r.women} F</span>${r.other?`<span>${r.other} non précisé</span>`:""}${r.counted ? "" : `<span style="margin-left:auto;color:var(--muted2);">non comptée dans le total</span>`}</div>
+    </div>`;
+  }).join("");
+  const comboHtml = multi ? `<div style="padding:12px 14px;border-top:1px solid rgba(43,30,90,0.08);"><div style="font-size:12px;font-weight:700;margin-bottom:4px;">${multi} personne${multi>1?"s":""} dans plusieurs rubriques</div><div style="font-size:11px;color:var(--muted2);line-height:1.6;">${combos.map(([k,n])=>esc(k) + " : " + n).join("<br>")}</div></div>` : "";
+  return `<div class="glass" style="overflow:hidden;">
+    <div style="padding:14px 14px 6px;font-size:12px;color:var(--muted);">Chaque personne est comptée une fois dans chacune de ses rubriques. Total de l'église : <b>${total}</b> personnes (sans doublon). Touche une rubrique pour voir les personnes.</div>
+    ${rowsHtml}${comboHtml}
+  </div>`;
+}
+
 function openNewActivity(){
   state.activityForm = { title:"", date:"", time:"", place:"", category: (state.actFilter!=="all" && state.actFilter!=="__none__") ? state.actFilter : "", description:"" };
   state.activityPanel = "new";
@@ -2170,6 +2221,10 @@ function renderMain(){
         </div>
       </div>
       <div style="margin-bottom:20px;">
+        <h2 class="font-display" style="font-size:13px;color:var(--muted);margin:0 0 8px;">Effectif par rubrique</h2>
+        ${renderRubriqueStats()}
+      </div>
+      <div style="margin-bottom:20px;">
         <h2 class="font-display" style="font-size:13px;color:var(--muted);margin:0 0 8px;">Lieux d'habitation</h2>
         ${renderLocationStats()}
       </div>
@@ -2516,6 +2571,9 @@ function exportAllMembersExcel(){
   const uniq = [["N°","Nom","Rubriques","Fonction","Lieu d'habitation","Contact","Sexe","Situation matrimoniale"]];
   uniqueMembers().sort(byName).forEach((m,i)=> uniq.push([i+1, (m.name||"").trim(), Array.from(deptsOf.get(personId(m.name))||[]).sort((a,b)=>a.localeCompare(b,"fr")).join(", "), (m.role||"").trim(), (m.location||"").trim(), (m.contact||"").trim(), sx(m.gender), maritalLabel(m.marital_status)]));
   sheets.push({ name:"Personnes uniques", rows: uniq });
+  const eff = [["Rubrique","Personnes","Hommes","Femmes","Non précisé","Comptée dans le total de l'église"]];
+  rubriqueStats().rows.forEach(r=>eff.push([r.dept.name, r.count, r.men, r.women, r.other, r.counted ? "Oui" : "Non"]));
+  sheets.push({ name:"Effectif par rubrique", rows: eff });
   state.departments.slice().sort((a,b)=>(a.name||"").localeCompare(b.name||"","fr")).forEach(d=>{
     const list = sorted.filter(m=>m.dept_id===d.id);
     if(list.length===0) return;
