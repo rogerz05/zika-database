@@ -296,6 +296,7 @@ const state = {
   members: [],
   memberEvents: [],
   personLinks: [],
+  bul: { open:false, date:"", msg:"", verse:"", verseRef:"", opts:{ presence:true, activites:true, pj:true, nouveaux:true, cotis:false }, busy:false, err:"" },
   hac: { open:false, tab:"cot", month:"", year:"", pjMode:"cas", caseId:null, modal:null, form:null, err:"", confirm:null },
   hacData: { loaded:false, ready:false, payments:[], cases:[], casePay:[], amounts:{}, config:{} },
   sq: "", sLoc: "", sMar: "", sSex: "", sDept: "",
@@ -413,7 +414,7 @@ function startPolling(){
         }
       }
       state.notifiedIds = new Set(activity.map(a=>a.id));
-      const modalOpen = state.panel || state.eventPanel || state.adminPanel || state.detailMember || state.activityPanel || state.typesPanel || state.announceId || state.hac.modal;
+      const modalOpen = state.panel || state.eventPanel || state.adminPanel || state.detailMember || state.activityPanel || state.typesPanel || state.announceId || state.hac.modal || state.bul.open;
       if(!modalOpen) render();
     } catch(e){}
   }, 20000);
@@ -1353,6 +1354,7 @@ function setHacMonth(v){ if(v) state.hac.month = v; render(); }
 function hacMonthShift(n){ state.hac.month = ymShift(hacMonth(), n); render(); }
 function hacYearShift(n){ state.hac.year = String(+hacYear() + n); render(); }
 function setHacMode(v){ state.hac.pjMode = v; render(); }
+function setHacCotView(v){ state.hac.cotView = v; render(); }
 function hacCloseModal(){ state.hac.modal = null; state.hac.form = null; state.hac.err = ""; render(); }
 async function hacRun(fn){
   state.hac.err = "";
@@ -1443,20 +1445,31 @@ function renderHacYear(){
   const stat = (l,v,e) => `<div class="glass" style="flex:1;padding:10px 12px;min-width:0;"><div style="font-size:11px;color:var(--muted);">${l}</div><div class="font-display" style="font-size:16px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${v}</div>${e?`<div style="font-size:11px;color:var(--muted2);margin-top:2px;">${e}</div>`:""}</div>`;
   const nav = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;"><button class="glass" onclick="hacYearShift(-1)" style="width:44px;height:44px;border:none;font-size:20px;">‹</button><div class="font-display" style="flex:1;text-align:center;font-size:18px;">${yr}</div><button class="glass" onclick="hacYearShift(1)" style="width:44px;height:44px;border:none;font-size:20px;">›</button></div>`;
   const cards = `<div style="display:flex;gap:8px;margin-bottom:8px;">${stat("Collecté", money(totPaid))}${stat("Attendu à ce jour", money(totDue))}</div><div style="display:flex;gap:8px;margin-bottom:12px;">${stat("Impayés cumulés", money(totLate))}${stat("Taux de recouvrement", rate + " %")}</div>`;
+  const amt = state.hac.cotView !== "sym";
   const cell = (mid) => ({ym,st}) => {
-    const tap = `onclick="openHacPay('${mid}','${ym}')" style="cursor:pointer;padding:7px 4px;`;
+    const tap = `onclick="openHacPay('${mid}','${ym}')" style="cursor:pointer;padding:7px ${amt?"3px":"4px"};`;
+    if(amt){
+      if(st.k==="none") return `<td ${tap}color:var(--muted2);font-size:11px;">·</td>`;
+      if(st.k==="paid") return `<td ${tap}color:#0F7B4D;font-weight:700;font-size:11px;white-space:nowrap;">${nf0h(st.paid)}</td>`;
+      if(st.k==="partial") return `<td ${tap}color:#9A6A00;font-weight:700;font-size:11px;white-space:nowrap;background:#FFF6DF;">${nf0h(st.paid)}</td>`;
+      if(st.k==="unpaid") return `<td ${tap}color:#C23B2E;font-weight:700;font-size:11px;background:#FFF1EF;">0</td>`;
+      return `<td ${tap}color:var(--muted2);font-size:11px;white-space:nowrap;">${st.paid ? nf0h(st.paid) : "·"}</td>`;
+    }
     if(st.k==="paid") return `<td ${tap}color:#0F7B4D;font-weight:700;">✓</td>`;
     if(st.k==="partial") return `<td ${tap}color:#B8890A;font-weight:700;">◐</td>`;
     if(st.k==="unpaid") return `<td ${tap}color:#C23B2E;font-weight:700;background:#FFF1EF;">✕</td>`;
     return `<td ${tap}color:var(--muted2);">·</td>`;
   };
-  const th = HAC_MONTHS.map(m=>`<th style="font-size:10px;font-weight:700;color:var(--muted);padding:6px 3px;">${m.slice(0,1)}</th>`).join("");
-  const body = data.map(r=>`<tr><td style="text-align:left;padding:7px 8px;font-size:12px;font-weight:600;white-space:nowrap;max-width:130px;overflow:hidden;text-overflow:ellipsis;position:sticky;left:0;background:#fff;">${esc(r.m.name)}</td>${r.cells.map(cell(r.m.id)).join("")}<td style="font-size:11px;padding:0 6px;white-space:nowrap;">${nf0h(r.paid)}</td><td style="font-size:11px;padding:0 6px;white-space:nowrap;color:${r.late>0?"#C23B2E":"var(--muted2)"};">${r.late>0?nf0h(r.late):"—"}</td></tr>`).join("");
-  const foot = (() => { const cols = []; for(let i=1;i<=12;i++){ const ym = yr+"-"+String(i).padStart(2,"0"); cols.push(data.reduce((t,r)=>t+r.cells[i-1].st.paid,0)); } return cols; })();
-  const table = `<div class="glass" style="padding:8px 0;margin-bottom:12px;overflow-x:auto;"><table style="border-collapse:collapse;width:100%;text-align:center;"><tr><th style="text-align:left;padding:6px 8px;font-size:10px;color:var(--muted);position:sticky;left:0;background:#fff;">Membre</th>${th}<th style="font-size:10px;color:var(--muted);padding:0 6px;">Payé</th><th style="font-size:10px;color:var(--muted);padding:0 6px;">Retard</th></tr>${body}</table></div>
-    <p style="font-size:11px;color:var(--muted2);margin:-4px 0 12px;">✓ payé · ◐ partiel · ✕ impayé · · hors cotisation ou à venir. <b>Touche une case pour enregistrer ou corriger un versement</b>, même pour un mois passé. Montants en FCFA.</p>`;
+  const th = HAC_MONTHS.map(m=>`<th style="font-size:10px;font-weight:700;color:var(--muted);padding:6px 3px;">${amt ? m : m.slice(0,1)}</th>`).join("");
+  const body = data.map(r=>`<tr><td style="text-align:left;padding:7px 8px;font-size:12px;font-weight:600;white-space:nowrap;max-width:130px;overflow:hidden;text-overflow:ellipsis;position:sticky;left:0;background:#fff;">${esc(r.m.name)}</td>${r.cells.map(cell(r.m.id)).join("")}<td style="font-size:11px;font-weight:700;padding:0 6px;white-space:nowrap;">${nf0h(r.paid)}</td><td style="font-size:11px;padding:0 6px;white-space:nowrap;color:${r.late>0?"#C23B2E":"var(--muted2)"};">${r.late>0?nf0h(r.late):"—"}</td></tr>`).join("");
+  const foot = (() => { const cols = []; for(let i=1;i<=12;i++){ cols.push(data.reduce((t,r)=>t+r.cells[i-1].st.paid,0)); } return cols; })();
+  const totalRow = `<tr style="border-top:2px solid var(--border);"><td style="text-align:left;padding:8px;font-size:12px;font-weight:700;position:sticky;left:0;background:#fff;">Total</td>${foot.map(v=>`<td style="font-size:11px;font-weight:700;padding:8px 3px;white-space:nowrap;">${v ? nf0h(v) : "·"}</td>`).join("")}<td style="font-size:11px;font-weight:700;padding:0 6px;white-space:nowrap;">${nf0h(totPaid)}</td><td style="font-size:11px;font-weight:700;padding:0 6px;white-space:nowrap;color:${totLate>0?"#C23B2E":"var(--muted2)"};">${totLate>0?nf0h(totLate):"—"}</td></tr>`;
+  const vseg = (v,l)=>`<button onclick="setHacCotView('${v}')" style="flex:1;border:none;border-radius:12px;padding:9px;font-size:12px;font-weight:700;${(amt?"amt":"sym")===v?"background:#fff;color:#16112A;box-shadow:0 2px 8px rgba(43,30,90,0.12);":"background:transparent;color:var(--muted);"}">${l}</button>`;
+  const vtoggle = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:10px;">${vseg("amt","Montants (FCFA)")}${vseg("sym","Symboles")}</div>`;
+  const table = vtoggle + `<div class="glass" style="padding:8px 0;margin-bottom:12px;overflow-x:auto;"><table style="border-collapse:collapse;width:100%;text-align:center;"><tr><th style="text-align:left;padding:6px 8px;font-size:10px;color:var(--muted);position:sticky;left:0;background:#fff;">Membre</th>${th}<th style="font-size:10px;color:var(--muted);padding:0 6px;">Payé</th><th style="font-size:10px;color:var(--muted);padding:0 6px;">Retard</th></tr>${body}${totalRow}</table></div>
+    <p style="font-size:11px;color:var(--muted2);margin:-4px 0 12px;">${amt ? "Montants versés par mois, en FCFA. <span style=\"color:#9A6A00;\">Orange</span> : versement partiel · <span style=\"color:#C23B2E;\">rouge</span> : impayé · · : hors cotisation ou à venir." : "✓ payé · ◐ partiel · ✕ impayé · · hors cotisation ou à venir."} <b>Touche une case pour enregistrer ou corriger un versement</b>, même pour un mois passé. « Retard » = ce qui reste dû jusqu'à ce mois.</p>`;
   const mchart = (() => { const mx = Math.max(1, ...foot); return `<div class="glass" style="padding:14px;margin-bottom:12px;"><div class="font-display" style="font-size:14px;margin-bottom:10px;">Collecté par mois</div><div style="display:flex;align-items:flex-end;gap:4px;height:110px;border-bottom:1px solid var(--border);">${foot.map(v=>`<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;"><span style="font-size:9px;color:var(--muted);margin-bottom:2px;">${v?Math.round(v/1000)+"k":""}</span><div style="width:100%;max-width:22px;height:${v?Math.max(4,Math.round(v/mx*80)):0}px;background:linear-gradient(180deg,var(--gold),var(--gold2));border-radius:5px 5px 0 0;"></div></div>`).join("")}</div><div style="display:flex;gap:4px;margin-top:5px;">${HAC_MONTHS.map(m=>`<span style="flex:1;text-align:center;font-size:10px;color:var(--muted2);">${m.slice(0,1)}</span>`).join("")}</div></div>`; })();
-  const exp = `<button class="glass" style="width:100%;padding:12px;font-size:13px;font-weight:700;border:none;margin-bottom:12px;" onclick="hacExportYear()">📊 Exporter le bilan ${yr} (Excel)</button>`;
+  const exp = `<div style="display:flex;gap:8px;margin-bottom:12px;"><button class="glass" style="flex:1;padding:12px;font-size:13px;font-weight:700;border:none;" onclick="hacExportYear()">📊 Excel</button><button class="glass" style="flex:1;padding:12px;font-size:13px;font-weight:700;border:none;" onclick="hacExportYearPDF()">📄 PDF / Imprimer</button></div>`;
   return nav + cards + (data.length ? table + mchart + exp : `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans la rubrique HAC.</div>`);
 }
 function nf0h(n){ return MONEY_FMT.format(Math.round(+n||0)).replace(/[\u202f\u00a0]/g," "); }
@@ -1593,14 +1606,16 @@ function renderHacPJ(){
   const nav = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;"><button class="glass" onclick="hacYearShift(-1)" style="width:44px;height:44px;border:none;font-size:20px;">‹</button><div class="font-display" style="flex:1;text-align:center;font-size:18px;">${yr}</div><button class="glass" onclick="hacYearShift(1)" style="width:44px;height:44px;border:none;font-size:20px;">›</button></div>`;
   const add = `<button class="btn-teal" style="width:100%;margin-bottom:12px;" onclick="openHacCase()">+ Nouveau cas (peine ou joie)</button>`;
   const seg = (v,l)=>`<button onclick="setHacMode('${v}')" style="flex:1;border:none;border-radius:12px;padding:9px;font-size:12px;font-weight:700;${state.hac.pjMode===v?"background:#fff;color:#16112A;box-shadow:0 2px 8px rgba(43,30,90,0.12);":"background:transparent;color:var(--muted);"}">${l}</button>`;
-  const toggle = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:12px;">${seg("cas","Par cas")}${seg("mem","Par membre")}</div>`;
+  const toggle = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:12px;">${seg("cas","Par cas")}${seg("mem","Par membre")}${seg("tab","Tableau")}</div>`;
   const totals = cases.map(c=>({ c, t: hacCaseTotals(c.id) }));
   const sum = totals.reduce((t,x)=>t+x.t.total,0), sumP = totals.filter(x=>x.c.kind==="peine").reduce((t,x)=>t+x.t.total,0), sumJ = totals.filter(x=>x.c.kind==="joie").reduce((t,x)=>t+x.t.total,0);
   const stat = (l,v,e) => `<div class="glass" style="flex:1;padding:10px 12px;min-width:0;"><div style="font-size:11px;color:var(--muted);">${l}</div><div class="font-display" style="font-size:15px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${v}</div>${e?`<div style="font-size:11px;color:var(--muted2);margin-top:2px;">${e}</div>`:""}</div>`;
   const cards = `<div style="display:flex;gap:8px;margin-bottom:12px;">${stat("Cas", String(cases.length), cases.filter(c=>c.kind==="peine").length + " peines · " + cases.filter(c=>c.kind==="joie").length + " joies")}${stat("Total collecté", money(sum), sum ? "Peines " + Math.round(sumP/sum*100) + " % · Joies " + Math.round(sumJ/sum*100) + " %" : "")}</div>`;
-  const exp = `<button class="glass" style="width:100%;padding:12px;font-size:13px;font-weight:700;border:none;margin-bottom:12px;" onclick="hacExportCases()">📊 Exporter les peines et joies ${yr} (Excel)</button>`;
+  const exp = `<div style="display:flex;gap:8px;margin-bottom:12px;"><button class="glass" style="flex:1;padding:12px;font-size:13px;font-weight:700;border:none;" onclick="hacExportCases()">📊 Excel</button><button class="glass" style="flex:1;padding:12px;font-size:13px;font-weight:700;border:none;" onclick="hacExportCasesPDF()">📄 PDF / Imprimer</button></div>`;
   let body;
-  if(state.hac.pjMode === "mem"){
+  if(state.hac.pjMode === "tab"){
+    body = hacPjMatrixHtml();
+  } else if(state.hac.pjMode === "mem"){
     const ms = hacMembers();
     const rows = ms.map(m=>{
       let n = 0, tot = 0, eligibleCases = 0;
@@ -1615,6 +1630,72 @@ function renderHacPJ(){
     }).join("") : `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun cas en ${yr}. Ajoute une peine (décès, maladie…) ou une joie (mariage, naissance…).</div>`;
   }
   return nav + add + cards + toggle + body + (cases.length ? "<div style=\"height:12px;\"></div>" + exp : "");
+}
+// ----- Tableaux des peines et joies + exports PDF -----
+function hacPjMatrixData(){
+  const cases = hacCasesOfYear().slice().sort((a,b)=>String(a.case_date).localeCompare(String(b.case_date)));
+  const tots = cases.map(c=>hacCaseTotals(c.id));
+  const rows = hacMembers().map(m=>{
+    let total = 0, n = 0, el = 0;
+    const cells = cases.map((c,i)=>{
+      const benef = String(c.beneficiary_id) === String(m.id), given = tots[i].byMember.get(String(m.id)) || 0;
+      if(!benef){ el++; if(given > 0){ n++; total += given; } }
+      return { c, benef, given };
+    });
+    return { m, cells, total, n, el };
+  });
+  return { cases, tots, rows };
+}
+function hacPjMatrixHtml(){
+  const { cases, tots, rows } = hacPjMatrixData();
+  if(!cases.length) return `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun cas en ${hacYear()}. Ajoute une peine ou une joie pour remplir le tableau.</div>`;
+  if(!rows.length) return `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans la rubrique HAC.</div>`;
+  const th = cases.map(c=>{
+    const k = HAC_KINDS[c.kind] || HAC_KINDS.peine, t = String(c.title||"");
+    return `<th onclick="openHacCaseDetail('${c.id}')" title="${esc(t)}" style="cursor:pointer;min-width:74px;max-width:84px;padding:6px 4px;font-size:9px;line-height:1.2;color:var(--muted);font-weight:700;border-bottom:3px solid ${k.color};vertical-align:bottom;"><div style="font-size:14px;">${k.icon}</div>${esc(bShort(String(c.case_date).slice(0,10)))}<div style="font-weight:400;overflow:hidden;max-height:36px;">${esc(t.length>26 ? t.slice(0,25)+"…" : t)}</div></th>`;
+  }).join("");
+  const body = rows.map(r=>`<tr><td style="text-align:left;padding:7px 8px;font-size:12px;font-weight:600;white-space:nowrap;max-width:130px;overflow:hidden;text-overflow:ellipsis;position:sticky;left:0;background:#fff;">${esc(r.m.name)}</td>${r.cells.map(x=>{
+    const tap = `onclick="openHacCpay('${x.c.id}','${r.m.id}')" style="cursor:pointer;padding:7px 3px;`;
+    if(x.benef) return `<td ${tap}font-size:10px;font-style:italic;color:var(--muted2);">Concerné</td>`;
+    if(x.given > 0) return `<td ${tap}font-size:11px;font-weight:700;color:#0F7B4D;white-space:nowrap;">${nf0h(x.given)}</td>`;
+    return `<td ${tap}font-size:11px;color:var(--muted2);">—</td>`;
+  }).join("")}<td style="font-size:11px;font-weight:700;padding:0 6px;white-space:nowrap;">${nf0h(r.total)}</td><td style="font-size:11px;padding:0 6px;white-space:nowrap;color:${r.el && r.n===r.el ? "#0F7B4D" : "var(--muted)"};">${r.n}/${r.el}</td></tr>`).join("");
+  const grand = tots.reduce((t,x)=>t+x.total,0);
+  const foot = `<tr style="border-top:2px solid var(--border);"><td style="text-align:left;padding:8px;font-size:12px;font-weight:700;position:sticky;left:0;background:#fff;">Total collecté</td>${tots.map(t=>`<td style="font-size:11px;font-weight:700;padding:8px 3px;white-space:nowrap;">${t.total ? nf0h(t.total) : "—"}</td>`).join("")}<td style="font-size:11px;font-weight:700;padding:0 6px;white-space:nowrap;">${nf0h(grand)}</td><td></td></tr>`;
+  return `<div class="glass" style="padding:8px 0;overflow-x:auto;"><table style="border-collapse:collapse;width:100%;text-align:center;"><tr><th style="text-align:left;padding:6px 8px;font-size:10px;color:var(--muted);position:sticky;left:0;background:#fff;vertical-align:bottom;">Membre</th>${th}<th style="font-size:10px;color:var(--muted);padding:0 6px;vertical-align:bottom;">Total versé</th><th style="font-size:10px;color:var(--muted);padding:0 6px;vertical-align:bottom;">Cas</th></tr>${body}${foot}</table></div><p style="font-size:11px;color:var(--muted2);margin:8px 0 0;">Montants versés par chaque membre pour chaque cas, en FCFA. 🕊️ peine · 🎉 joie. <b>Touche une case pour saisir ou corriger une participation</b>, ou une colonne pour ouvrir le cas. « Cas » = cas auxquels le membre a participé (le concerné n'est pas compté).</p>`;
+}
+const HAC_PRINT_CSS = '@page{size:A4 landscape;margin:10mm}body{font-family:Arial,Helvetica,sans-serif;color:#1d1633;margin:16px}h1{font-size:18px;margin:0 0 2px}h2{font-size:14px;margin:18px 0 6px}.sub{font-size:12px;color:#555;margin:0 0 12px}table{border-collapse:collapse;width:100%;font-size:10px;margin-bottom:8px}th{background:#F2B705;color:#16112A;padding:5px 4px;border:1px solid #d9a800}td{padding:4px 5px;border:1px solid #ddd;text-align:center;white-space:nowrap}td.l{text-align:left}td.w{white-space:normal;text-align:left}tr.t td{font-weight:bold;background:#f2ecd6}.ok{color:#0F7B4D;font-weight:bold}.part{color:#9A6A00;font-weight:bold;background:#FFF6DF}.ko{color:#C23B2E;font-weight:bold;background:#FFF1EF}.mut{color:#888}.bar{margin-bottom:12px}button{background:#F2B705;border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-weight:bold}.kpi{display:flex;gap:10px;margin:0 0 12px}.kpi div{border:1px solid #e3dcc2;border-radius:8px;padding:6px 12px;font-size:11px;background:#faf7ee}.kpi b{display:block;font-size:14px}@media print{.bar{display:none}body{margin:0}}';
+function hacOpenPrint(title, sub, bodyHtml){
+  const w = window.open("", "_blank");
+  if(!w){ alert("Le navigateur a bloqué l'ouverture. Autorise les fenêtres pop-up pour ce site, puis réessaie."); return; }
+  w.document.write(`<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${HAC_PRINT_CSS}</style></head><body><div class="bar"><button onclick="window.print()">🖨 Imprimer / Enregistrer en PDF</button></div><h1>Temple des Vainqueurs — San Pédro</h1><p class="sub">${esc(sub)}</p>${bodyHtml}</body></html>`);
+  w.document.close(); setTimeout(()=>{ try{ w.focus(); w.print(); }catch(e){} }, 600);
+}
+function hacExportYearPDF(){
+  const yr = hacYear(), data = hacYearData();
+  if(!data.length){ alert("Aucun membre dans la rubrique HAC."); return; }
+  const totPaid = data.reduce((t,r)=>t+r.paid,0), totDue = data.reduce((t,r)=>t+r.due,0), totLate = data.reduce((t,r)=>t+r.late,0);
+  const rate = totDue ? Math.round(Math.min(totPaid,totDue)/totDue*100) : 0;
+  const cell = c => { const st = c.st; if(st.k==="none") return `<td class="mut">·</td>`; if(st.k==="paid") return `<td class="ok">${nf0h(st.paid)}</td>`; if(st.k==="partial") return `<td class="part">${nf0h(st.paid)}</td>`; if(st.k==="unpaid") return `<td class="ko">0</td>`; return `<td class="mut">${st.paid ? nf0h(st.paid) : "·"}</td>`; };
+  const rows = data.map(r=>`<tr><td class="l">${esc(r.m.name)}</td>${r.cells.map(cell).join("")}<td><b>${nf0h(r.paid)}</b></td><td>${nf0h(r.due)}</td><td class="${r.late>0?"ko":"mut"}">${r.late>0?nf0h(r.late):"—"}</td></tr>`).join("");
+  const colTot = []; for(let i=0;i<12;i++) colTot.push(data.reduce((t,r)=>t+r.cells[i].st.paid,0));
+  const html = `<div class="kpi"><div>Collecté<b>${money(totPaid)}</b></div><div>Attendu à ce jour<b>${money(totDue)}</b></div><div>Impayés cumulés<b>${money(totLate)}</b></div><div>Recouvrement<b>${rate} %</b></div></div>
+    <table><tr><th>Membre</th>${HAC_MONTHS.map(m=>`<th>${m}</th>`).join("")}<th>Total payé</th><th>Dû à ce jour</th><th>Reste</th></tr>${rows}<tr class="t"><td class="l">Total</td>${colTot.map(v=>`<td>${v?nf0h(v):"·"}</td>`).join("")}<td>${nf0h(totPaid)}</td><td>${nf0h(totDue)}</td><td>${totLate?nf0h(totLate):"—"}</td></tr></table>
+    <p class="mut" style="font-size:10px;">Montants en FCFA · vert : payé · orange : partiel · rouge : impayé · · : hors cotisation ou à venir.</p>`;
+  hacOpenPrint("Cotisations HAC " + yr, "Cotisations mensuelles du HAC · année " + yr + " · édité le " + fmtDateFr(exportDate()), html);
+}
+function hacExportCasesPDF(){
+  const yr = hacYear(), { cases, tots, rows } = hacPjMatrixData();
+  if(!cases.length){ alert("Aucun cas à exporter pour " + yr + "."); return; }
+  const grand = tots.reduce((t,x)=>t+x.total,0);
+  const head = cases.map(c=>`<th>${(HAC_KINDS[c.kind]||HAC_KINDS.peine).icon}<br>${esc(bShort(String(c.case_date).slice(0,10)))}<br><span style="font-weight:normal;font-size:8px;">${esc(String(c.title||"").slice(0,28))}</span></th>`).join("");
+  const body = rows.map(r=>`<tr><td class="l">${esc(r.m.name)}</td>${r.cells.map(x=>x.benef ? `<td class="mut"><i>Concerné</i></td>` : x.given>0 ? `<td class="ok">${nf0h(x.given)}</td>` : `<td class="mut">—</td>`).join("")}<td><b>${nf0h(r.total)}</b></td><td>${r.n}/${r.el}</td></tr>`).join("");
+  const list = cases.map((c,i)=>{ const k = HAC_KINDS[c.kind]||HAC_KINDS.peine, el = rows.filter(r=>String(c.beneficiary_id)!==String(r.m.id)).length, part = rows.filter(r=>String(c.beneficiary_id)!==String(r.m.id) && r.cells[i].given>0).length; return `<tr><td>${esc(bShort(String(c.case_date).slice(0,10)))}</td><td>${k.icon} ${k.label}</td><td class="w">${esc(c.title)}</td><td class="w">${c.beneficiary_id ? esc(hacMemberName(c.beneficiary_id)) : ""}</td><td><b>${nf0h(tots[i].total)}</b></td><td>${part}/${el}${el ? " (" + Math.round(part/el*100) + " %)" : ""}</td></tr>`; }).join("");
+  const html = `<div class="kpi"><div>Cas en ${yr}<b>${cases.length}</b></div><div>Total collecté<b>${money(grand)}</b></div><div>Peines<b>${cases.filter(c=>c.kind==="peine").length}</b></div><div>Joies<b>${cases.filter(c=>c.kind==="joie").length}</b></div></div>
+    <h2>Participation de chaque membre</h2><table><tr><th>Membre</th>${head}<th>Total versé</th><th>Cas</th></tr>${body}<tr class="t"><td class="l">Total collecté</td>${tots.map(t=>`<td>${t.total?nf0h(t.total):"—"}</td>`).join("")}<td>${nf0h(grand)}</td><td></td></tr></table>
+    <h2>Liste des cas</h2><table><tr><th>Date</th><th>Type</th><th>Titre</th><th>Concerné</th><th>Collecté</th><th>Participation</th></tr>${list}</table>
+    <p class="mut" style="font-size:10px;">Montants en FCFA · le membre concerné n'est pas compté dans la participation.</p>`;
+  hacOpenPrint("Peines et joies HAC " + yr, "Peines et joies du HAC · année " + yr + " · édité le " + fmtDateFr(exportDate()), html);
 }
 function hacExportCases(){
   const yr = hacYear(), cases = hacCasesOfYear().slice().sort((a,b)=>String(a.case_date).localeCompare(String(b.case_date)));
@@ -1765,6 +1846,222 @@ function renderRubriqueStats(){
     <div style="padding:14px 14px 6px;font-size:12px;color:var(--muted);">Chaque personne est comptée une fois dans chacune de ses rubriques. Total de l'église : <b>${total}</b> personnes (sans doublon). Touche une rubrique pour voir les personnes.</div>
     ${rowsHtml}${comboHtml}
   </div>`;
+}
+
+// ---------------- BULLETIN DU DIMANCHE (image / PDF à partager) ----------------
+const BUL_NAVY = "#0F1B4A", BUL_GOLD = "#F2B705", BUL_GRAY = "#6B6485";
+function bEsc(t){ return String(t==null?"":t).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
+let _bctx = null;
+function bTextW(t, size, weight){
+  try {
+    if(!_bctx) _bctx = document.createElement("canvas").getContext("2d");
+    _bctx.font = (weight||400) + " " + size + "px Arial, Helvetica, sans-serif";
+    return _bctx.measureText(t).width;
+  } catch(e){ return String(t).length * size * 0.56 * ((weight||400) >= 700 ? 1.06 : 1); }
+}
+function bWrap(text, size, maxW, weight, maxLines){
+  const out = [];
+  String(text==null?"":text).split(/\r?\n/).forEach(par=>{
+    const words = par.replace(/\s+/g," ").trim().split(" ").filter(Boolean);
+    if(!words.length){ out.push(""); return; }
+    let cur = "";
+    for(const w of words){
+      const t = cur ? cur + " " + w : w;
+      if(!cur || bTextW(t, size, weight) <= maxW) cur = t; else { out.push(cur); cur = w; }
+    }
+    if(cur) out.push(cur);
+  });
+  if(maxLines && out.length > maxLines){
+    const cut = out.slice(0, maxLines); let last = cut[maxLines-1];
+    while(last.length > 1 && bTextW(last + "…", size, weight) > maxW) last = last.slice(0,-1);
+    cut[maxLines-1] = last.replace(/[ ,.;:]+$/,"") + "…";
+    return cut;
+  }
+  return out;
+}
+function bIso(d){ return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0"); }
+function bDate(iso){ const m = String(iso||"").match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? new Date(+m[1], +m[2]-1, +m[3], 12) : new Date(); }
+function nextSundayIso(){ const d = new Date(); d.setHours(12,0,0,0); d.setDate(d.getDate() + (7 - d.getDay()) % 7); return bIso(d); }
+function bLong(iso){ const t = bDate(iso).toLocaleDateString("fr-FR",{ weekday:"long", day:"numeric", month:"long", year:"numeric" }); return t.charAt(0).toUpperCase() + t.slice(1); }
+function bShort(iso){ return bDate(iso).toLocaleDateString("fr-FR",{ day:"2-digit", month:"2-digit" }); }
+function bulletinCollect(){
+  const b = state.bul, base = b.date || nextSundayIso();
+  const today = bIso(new Date()), start = today < base ? today : base;
+  const endD = bDate(base); endD.setDate(endD.getDate() + 14); const end = bIso(endD);
+  const tot = a => (a.men_count||0) + (a.women_count||0);
+  const att = (state.attendance||[]).slice(0,8);
+  const pres = att.length ? { last: att[0], prev: att[1] || null, series: att.slice().reverse(), avg: Math.round(att.reduce((s,a)=>s+tot(a),0)/att.length), tot } : null;
+  const acts = (state.activities||[]).filter(a=>a.activity_date && String(a.activity_date).slice(0,10) >= start && String(a.activity_date).slice(0,10) <= end)
+    .sort((x,y)=>String(x.activity_date).localeCompare(String(y.activity_date)) || String(x.activity_time||"").localeCompare(String(y.activity_time||""))).slice(0,6);
+  const fromD = bDate(base); fromD.setDate(fromD.getDate() - 30); const from = bIso(fromD);
+  const cases = ((state.hacData && state.hacData.ready) ? state.hacData.cases : []).filter(c=>String(c.case_date).slice(0,10) >= from && String(c.case_date).slice(0,10) <= end)
+    .sort((x,y)=>String(y.case_date).localeCompare(String(x.case_date))).slice(0,4);
+  const newD = bDate(base); newD.setDate(newD.getDate() - 14); const sinceNew = bIso(newD);
+  const seen = new Set(), news = [];
+  state.members.filter(m=>m.added_at && String(m.added_at).slice(0,10) >= sinceNew && isPersonDept(m.dept_id)).sort((x,y)=>String(y.added_at).localeCompare(String(x.added_at))).forEach(m=>{
+    const id = personId(m.name); if(!id || seen.has(id)) return; seen.add(id); news.push(String(m.name||"").trim());
+  });
+  let cot = null;
+  if(state.hacData && state.hacData.ready && hacDeptId()){
+    const ym = base.slice(0,7); let e = 0, c = 0;
+    hacMembers().forEach(m=>{ e += hacDue(m.id, ym); c += hacPaid(m.id, ym); });
+    if(e > 0) cot = { ym, rate: Math.round(Math.min(c,e)/e*100) };
+  }
+  return { base, pres, acts, cases, news: news.slice(0,8), newsCount: news.length, cot };
+}
+function buildBulletinSvg(fixed){
+  const b = state.bul, o = b.opts, D = bulletinCollect();
+  const W = 1080, M = 44, CW = W - 2*M, PAD = 30, IW = CW - 2*PAD;
+  const SERIF = "Georgia, 'Times New Roman', serif";
+  let y = 0; const parts = [];
+  const HH = 330;
+  parts.push(`<rect x="0" y="0" width="${W}" height="${HH}" fill="url(#bg)"/><circle cx="${W-70}" cy="30" r="260" fill="${BUL_GOLD}" opacity="0.13"/><circle cx="60" cy="${HH}" r="190" fill="#5FA8D3" opacity="0.12"/>`);
+  parts.push(`<rect x="${M}" y="52" width="124" height="124" rx="30" fill="#FFFFFF"/><image xlink:href="${LOGO_URI}" x="${M+6}" y="58" width="112" height="112" preserveAspectRatio="xMidYMid slice" clip-path="url(#lc)"/>`);
+  parts.push(`<text x="${M+150}" y="96" font-size="25" fill="${BUL_GOLD}" font-weight="700" letter-spacing="3" font-family="Arial, Helvetica, sans-serif">TEMPLE DES VAINQUEURS</text><text x="${M+150}" y="132" font-size="23" fill="#DDE3FF" letter-spacing="2" font-family="Arial, Helvetica, sans-serif">SAN PÉDRO · COLAS</text>`);
+  parts.push(`<text x="${M}" y="258" font-size="68" fill="#FFFFFF" font-weight="700" font-family="${SERIF}">Bulletin du dimanche</text><text x="${M}" y="305" font-size="31" fill="${BUL_GOLD}" font-family="Arial, Helvetica, sans-serif">${bEsc(bLong(D.base))}</text>`);
+  y = HH + 34;
+  const card = (title, icon, inner, h) => {
+    const H = 78 + h + PAD;
+    parts.push(`<g transform="translate(${M},${y})"><rect width="${CW}" height="${H}" rx="26" fill="#FFFFFF" stroke="#E7E1CF" stroke-width="2"/><text x="${PAD}" y="52" font-size="33" font-weight="700" fill="${BUL_NAVY}" font-family="${SERIF}">${icon} ${bEsc(title)}</text><rect x="${PAD}" y="64" width="64" height="5" rx="2.5" fill="${BUL_GOLD}"/><g transform="translate(${PAD},96)">${inner}</g></g>`);
+    y += H + 26;
+  };
+  const items = (list) => {
+    let yy = 0, out = "";
+    list.forEach(it=>{
+      const tl = bWrap(it.t, 29, IW - 8, 700, 2);
+      tl.forEach((ln,i)=>{ out += `<text x="0" y="${yy+26+i*34}" font-size="29" font-weight="700" fill="${BUL_NAVY}" font-family="Arial, Helvetica, sans-serif">${bEsc(ln)}</text>`; });
+      yy += tl.length*34;
+      if(it.s){ const sl = bWrap(it.s, 24, IW - 8, 400, 1); out += `<text x="0" y="${yy+22}" font-size="24" fill="${BUL_GRAY}" font-family="Arial, Helvetica, sans-serif">${bEsc(sl[0])}</text>`; yy += 34; }
+      yy += 20;
+    });
+    return { svg: out, h: Math.max(0, yy - 20) };
+  };
+  if(o.presence && D.pres){
+    const P = D.pres, last = P.tot(P.last), prev = P.prev ? P.tot(P.prev) : null, diff = prev === null ? null : last - prev;
+    const men = P.last.men_count || 0, wom = P.last.women_count || 0;
+    const chartW = 520, chartH = 170, n = P.series.length, mx = Math.max(1, ...P.series.map(P.tot)), gw = chartW / n, bw = Math.min(46, gw * 0.62);
+    let ch = "";
+    P.series.forEach((a,i)=>{
+      const v = P.tot(a), hh = Math.max(4, Math.round(v / mx * chartH)), x = i*gw + (gw-bw)/2, isLast = i === n-1;
+      ch += `<rect x="${x}" y="${chartH-hh}" width="${bw}" height="${hh}" rx="8" fill="${isLast ? BUL_NAVY : BUL_GOLD}"/><text x="${x+bw/2}" y="${chartH-hh-8}" font-size="17" text-anchor="middle" fill="${BUL_GRAY}" font-family="Arial, Helvetica, sans-serif">${v}</text><text x="${x+bw/2}" y="${chartH+26}" font-size="16" text-anchor="middle" fill="${BUL_GRAY}" font-family="Arial, Helvetica, sans-serif">${bEsc(bShort(String(a.attendance_date).slice(0,10)))}</text>`;
+    });
+    const trend = diff === null ? "Premier culte enregistré" : (diff > 0 ? "▲ +" + diff : diff < 0 ? "▼ −" + Math.abs(diff) : "= identique") + " par rapport au précédent";
+    const tcol = diff === null ? BUL_GRAY : diff > 0 ? "#0F7B4D" : diff < 0 ? "#C23B2E" : BUL_GRAY;
+    const inner = `<text x="0" y="82" font-size="104" font-weight="700" fill="${BUL_NAVY}" font-family="${SERIF}">${last}</text><text x="0" y="122" font-size="25" fill="${BUL_GRAY}" font-family="Arial, Helvetica, sans-serif">personnes le ${bEsc(bShort(String(P.last.attendance_date).slice(0,10)))}</text><text x="0" y="168" font-size="25" font-weight="700" fill="${tcol}" font-family="Arial, Helvetica, sans-serif">${bEsc(trend)}</text><text x="0" y="214" font-size="25" fill="#2F6FA3" font-family="Arial, Helvetica, sans-serif">${men} hommes</text><text x="170" y="214" font-size="25" fill="#C2543F" font-family="Arial, Helvetica, sans-serif">${wom} femmes</text><text x="0" y="256" font-size="23" fill="${BUL_GRAY}" font-family="Arial, Helvetica, sans-serif">Moyenne des ${n} derniers cultes : ${P.avg}</text><g transform="translate(${IW-chartW},0)">${ch}</g>`;
+    card("Présence au culte", "🙌", inner, 300);
+  }
+  if(o.activites && D.acts.length){
+    const it = items(D.acts.map(a=>({ t: actType(actCat(a)).icon + " " + a.title, s: bLong(String(a.activity_date).slice(0,10)) + (a.activity_time ? " · " + fmtTime(a.activity_time) : "") + (a.location ? " · " + a.location : "") })));
+    card("À venir", "📅", it.svg, it.h);
+  }
+  if(o.pj && D.cases.length){
+    const it = items(D.cases.map(c=>({ t: ((c.kind==="joie") ? "🎉 " : "🕊️ ") + c.title, s: (c.kind==="joie" ? "Joie" : "Peine") + " · " + bLong(String(c.case_date).slice(0,10)) })));
+    card("Peines et joies", "💛", it.svg, it.h);
+  }
+  if(o.nouveaux && D.news.length){
+    const txt = D.news.join(" · ") + (D.newsCount > D.news.length ? " et " + (D.newsCount - D.news.length) + " autre(s)" : "");
+    const lines = bWrap(txt, 28, IW - 8, 400, 4);
+    card("Bienvenue aux nouveaux", "🌱", lines.map((l,i)=>`<text x="0" y="${28+i*38}" font-size="28" fill="${BUL_NAVY}" font-family="Arial, Helvetica, sans-serif">${bEsc(l)}</text>`).join(""), lines.length*38);
+  }
+  if(o.cotis && D.cot){
+    const ratio = D.cot.rate;
+    card("Cotisations du HAC", "💰", `<text x="0" y="40" font-size="28" fill="${BUL_NAVY}" font-family="Arial, Helvetica, sans-serif">${bEsc(ymLabel(D.cot.ym))} : <tspan font-weight="700">${ratio} %</tspan> des cotisations reçues</text><rect x="0" y="62" width="${IW}" height="22" rx="11" fill="#EFEBDD"/><rect x="0" y="62" width="${Math.max(10, IW*ratio/100)}" height="22" rx="11" fill="${BUL_GOLD}"/>`, 96);
+  }
+  const msg = (b.msg||"").trim(), verse = (b.verse||"").trim();
+  if(msg){
+    const lines = bWrap(msg, 28, IW - 40, 400, 14);
+    card("Annonces", "📣", `<rect x="0" y="0" width="7" height="${lines.length*38+10}" rx="3.5" fill="${BUL_GOLD}"/>` + lines.map((l,i)=>`<text x="30" y="${28+i*38}" font-size="28" fill="${BUL_NAVY}" font-family="Arial, Helvetica, sans-serif">${bEsc(l)}</text>`).join(""), lines.length*38 + 10);
+  }
+  if(verse){
+    const lines = bWrap("« " + verse + " »", 31, CW - 120, 400, 5), ref = (b.verseRef||"").trim();
+    const H = lines.length*44 + (ref ? 60 : 24) + 40;
+    parts.push(`<g transform="translate(${M},${y})"><rect width="${CW}" height="${H}" rx="26" fill="#FFF8E1" stroke="#F0DFA0" stroke-width="2"/>` + lines.map((l,i)=>`<text x="${CW/2}" y="${54+i*44}" font-size="31" font-style="italic" text-anchor="middle" fill="${BUL_NAVY}" font-family="${SERIF}">${bEsc(l)}</text>`).join("") + (ref ? `<text x="${CW/2}" y="${54+lines.length*44+8}" font-size="25" font-weight="700" text-anchor="middle" fill="#8B6A00" font-family="Arial, Helvetica, sans-serif">${bEsc(ref)}</text>` : "") + `</g>`);
+    y += H + 26;
+  }
+  if(y === HH + 34){
+    card("Rien à afficher", "ℹ️", `<text x="0" y="30" font-size="26" fill="${BUL_GRAY}" font-family="Arial, Helvetica, sans-serif">Active au moins une rubrique ou écris une annonce.</text>`, 50);
+  }
+  parts.push(`<text x="${W/2}" y="${y+34}" font-size="38" font-style="italic" text-anchor="middle" fill="#8B6A00" font-family="${SERIF}">Que Dieu vous bénisse !</text><text x="${W/2}" y="${y+78}" font-size="21" text-anchor="middle" fill="${BUL_GRAY}" font-family="Arial, Helvetica, sans-serif">Édité le ${bEsc(new Date().toLocaleDateString("fr-FR",{ day:"numeric", month:"long", year:"numeric" }))}</text>`);
+  const H = y + 120;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${W} ${H}" ${fixed ? `width="${W}" height="${H}"` : 'style="width:100%;height:auto;display:block;border-radius:14px"'}><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0A1330"/><stop offset="1" stop-color="#1B3180"/></linearGradient><clipPath id="lc"><rect x="${M+6}" y="58" width="112" height="112" rx="24"/></clipPath></defs><rect width="${W}" height="${H}" fill="#F7F3E6"/>${parts.join("")}</svg>`;
+  return { svg, w: W, h: H };
+}
+function svgToPng(svg, w, h, scale){
+  return new Promise((resolve, reject)=>{
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const sc = scale || 1, cv = document.createElement("canvas"); cv.width = Math.round(w*sc); cv.height = Math.round(h*sc);
+        const cx = cv.getContext("2d"); cx.fillStyle = "#FFFFFF"; cx.fillRect(0,0,cv.width,cv.height); cx.drawImage(img, 0, 0, cv.width, cv.height);
+        cv.toBlob(bl=>{ if(!bl) return reject(new Error("image vide")); bl.arrayBuffer().then(ab=>resolve(new Uint8Array(ab))); }, "image/png");
+      } catch(e){ reject(e); }
+    };
+    img.onerror = () => reject(new Error("création de l'image impossible"));
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+  });
+}
+function openBulletin(){
+  const b = state.bul; b.open = true; b.err = ""; if(!b.date) b.date = nextSundayIso();
+  render();
+  loadHac().then(()=>{ if(state.bul.open) updateBulletin(); });
+}
+function closeBulletin(){ state.bul.open = false; render(); }
+function updateBulletin(){ const el = document.getElementById("bu-preview"); if(el) el.innerHTML = buildBulletinSvg(false).svg; }
+function setBulletinDate(v){ state.bul.date = v || nextSundayIso(); updateBulletin(); }
+async function shareBulletin(){
+  const b = state.bul; if(b.busy) return;
+  b.busy = true; const btn = document.getElementById("bu-share"); if(btn) btn.textContent = "Création de l'image…";
+  try {
+    const s = buildBulletinSvg(true), png = await svgToPng(s.svg, s.w, s.h, 1);
+    const name = "bulletin-" + b.date + ".png", file = new File([png], name, { type:"image/png" });
+    if(navigator.canShare && navigator.canShare({ files:[file] })) await navigator.share({ files:[file], title:"Bulletin du dimanche" });
+    else { downloadBlob(new Blob([png], { type:"image/png" }), name); alert("L'image a été enregistrée dans tes téléchargements : joins-la à ton message WhatsApp."); }
+  } catch(e){ if(!(e && e.name === "AbortError")) alert("Impossible de créer l'image : " + (e && e.message ? e.message : e)); }
+  b.busy = false; const btn2 = document.getElementById("bu-share"); if(btn2) btn2.textContent = "💬 Partager l'image (WhatsApp)";
+}
+async function downloadBulletin(){
+  try { const s = buildBulletinSvg(true), png = await svgToPng(s.svg, s.w, s.h, 1); downloadBlob(new Blob([png], { type:"image/png" }), "bulletin-" + state.bul.date + ".png"); }
+  catch(e){ alert("Impossible de créer l'image : " + (e && e.message ? e.message : e)); }
+}
+function printBulletin(){
+  const s = buildBulletinSvg(false), w = window.open("", "_blank");
+  if(!w){ alert("Le navigateur a bloqué l'ouverture. Autorise les fenêtres pop-up pour ce site, puis réessaie."); return; }
+  w.document.write(`<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bulletin du dimanche ${bEsc(state.bul.date)}</title><style>@page{size:A4 portrait;margin:0}body{margin:0;background:#F7F3E6;text-align:center}svg{width:100%;max-width:210mm;max-height:297mm;height:auto}.bar{padding:12px}button{background:#F2B705;border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-weight:bold}@media print{.bar{display:none}}</style></head><body><div class="bar"><button onclick="window.print()">🖨 Imprimer / Enregistrer en PDF</button></div>${s.svg.replace(' style="width:100%;height:auto;display:block;border-radius:14px"','')}</body></html>`);
+  w.document.close(); setTimeout(()=>{ try{ w.focus(); w.print(); }catch(e){} }, 600);
+}
+function renderBulletinModal(){
+  const b = state.bul, o = b.opts;
+  const chk = (key, label, hint) => `<label style="display:flex;align-items:flex-start;gap:10px;padding:8px 0;"><input type="checkbox" ${o[key]?"checked":""} onchange="state.bul.opts.${key}=this.checked;updateBulletin()" style="width:20px;height:20px;margin-top:2px;flex-shrink:0;" /><span style="font-size:14px;">${label}${hint?`<br><span style="font-size:11px;color:var(--muted2);">${hint}</span>`:""}</span></label>`;
+  return `
+    <div class="modal-overlay">
+      <div class="modal-panel glass-strong">
+        <div class="modal-body">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+            <h2 class="font-display" style="font-size:18px;margin:0;">📰 Bulletin du dimanche</h2>
+            <button onclick="closeBulletin()" style="background:none;border:none;color:var(--muted);font-size:18px;">✕</button>
+          </div>
+          <div id="bu-preview" style="margin-bottom:14px;box-shadow:0 8px 24px rgba(43,30,90,0.18);border-radius:14px;overflow:hidden;">${buildBulletinSvg(false).svg}</div>
+          <label class="label">Date du bulletin</label>
+          <input type="date" value="${esc(b.date)}" onchange="setBulletinDate(this.value)" style="margin-bottom:12px;" />
+          <div class="label">Rubriques à inclure</div>
+          ${chk("presence","Présence au culte","Dernier culte, tendance et 8 derniers dimanches")}
+          ${chk("activites","Activités à venir","Les 2 prochaines semaines")}
+          ${chk("pj","Peines et joies","Titres des cas du mois, sans aucun montant")}
+          ${chk("nouveaux","Nouveaux membres","Noms des personnes ajoutées ces 14 derniers jours")}
+          ${chk("cotis","Taux des cotisations du HAC","Un pourcentage seulement, aucun nom")}
+          <label class="label" style="margin-top:8px;display:block;">Annonces ou mot du pasteur</label>
+          <textarea rows="4" oninput="state.bul.msg=this.value;updateBulletin()" placeholder="Ex. : Veillée de prière vendredi à 21h. Soyons nombreux !" style="width:100%;margin-bottom:12px;">${esc(b.msg)}</textarea>
+          <label class="label">Verset de la semaine (facultatif)</label>
+          <input value="${esc(b.verse)}" oninput="state.bul.verse=this.value;updateBulletin()" placeholder="Texte du verset" style="margin-bottom:8px;" />
+          <input value="${esc(b.verseRef)}" oninput="state.bul.verseRef=this.value;updateBulletin()" placeholder="Référence, ex. : Psaume 23:1" />
+        </div>
+        <div class="modal-footer" style="display:flex;flex-direction:column;gap:8px;">
+          <button id="bu-share" class="btn-teal" style="width:100%" onclick="shareBulletin()">💬 Partager l'image (WhatsApp)</button>
+          <div style="display:flex;gap:8px;"><button onclick="downloadBulletin()" style="flex:1;background:var(--inputbg);border:none;border-radius:16px;padding:12px;font-size:13px;font-weight:700;color:var(--muted);">📥 Image (PNG)</button><button onclick="printBulletin()" style="flex:1;background:var(--inputbg);border:none;border-radius:16px;padding:12px;font-size:13px;font-weight:700;color:var(--muted);">📄 PDF / Imprimer</button></div>
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 function openNewActivity(){
@@ -2202,6 +2499,9 @@ function renderMain(){
     const incompleteList = incompleteMembers();
     body = `
       <div style="margin-bottom:20px;">
+        <button onclick="openBulletin()" style="width:100%;border:none;border-radius:20px;padding:18px 16px;text-align:left;color:#fff;background:linear-gradient(135deg,#0A1330,#1B3180);box-shadow:0 10px 26px rgba(10,19,48,0.28);display:flex;align-items:center;gap:14px;"><span style="font-size:34px;">📰</span><span><span class="font-display" style="font-size:17px;display:block;">Bulletin du dimanche</span><span style="font-size:12px;opacity:0.8;">Crée en un geste un bulletin prêt à envoyer sur WhatsApp</span></span><span style="margin-left:auto;font-size:22px;color:#F2B705;">›</span></button>
+      </div>
+      <div style="margin-bottom:20px;">
         <h2 class="font-display" style="font-size:13px;color:var(--muted);margin:0 0 8px;">Statistiques</h2>
         <div class="glass" style="padding:16px;margin-bottom:12px;">
           <p style="font-size:13px;color:var(--muted);margin:0 0 8px;">Total de membres uniques (toutes rubriques confondues)</p>
@@ -2341,6 +2641,7 @@ function renderMain(){
     ${state.activityPanel ? renderActivityModal() : ""}
     ${state.typesPanel ? renderTypesModal() : ""}
     ${state.announceId ? renderAnnounceModal() : ""}
+    ${state.bul.open ? renderBulletinModal() : ""}
     ${state.hac.modal ? renderHacModal() : ""}
     ${state.eventPanel ? renderEventModal() : ""}
     ${state.adminPanel ? renderAdminModal() : ""}
