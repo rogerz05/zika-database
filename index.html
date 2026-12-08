@@ -140,6 +140,20 @@ function ntfySend(message, title){
   } catch(e) {}
 }
 function fmtDateFr(d){ if(!d) return ""; const m = String(d).match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}/${m[2]}/${m[1]}` : String(d); }
+function memberDiff(old, nw){
+  const out = [];
+  const L = [["name","nom"],["role","fonction"],["location","quartier"],["gender","sexe"],["marital_status","situation matrimoniale"],["contact","contact"],["comment","commentaire"],["photo_url","photo"]];
+  L.forEach(([k,label])=>{
+    if(!(k in nw)) return;
+    const a = String(old[k]==null?"":old[k]).trim(), b = String(nw[k]==null?"":nw[k]).trim();
+    if(a === b) return;
+    if(k==="contact" || k==="comment" || k==="photo_url") out.push(label + " modifié" + (k==="photo_url" ? "e" : ""));
+    else if(k==="marital_status") out.push(label + " : " + (maritalLabel(a) || "non renseignée") + " → " + (maritalLabel(b) || "non renseignée"));
+    else if(k==="gender") out.push(label + " : " + (a||"vide") + " → " + (b||"vide"));
+    else out.push(label + " : " + (a || "vide") + " → " + (b || "vide"));
+  });
+  return out;
+}
 function describeChange(path, opts){
   const method = (opts.method || "GET").toUpperCase();
   if(method === "GET" || !state.session) return null;
@@ -154,7 +168,11 @@ function describeChange(path, opts){
       const d = state.departments.find(x=>x.id===body.dept_id);
       return `a ajouté ${q(body.name)}${d ? " à la rubrique " + q(d.name) : ""}`;
     }
-    if(method === "PATCH" && body && body.name) return `a modifié la fiche de ${q(body.name)}`;
+    if(method === "PATCH" && body && body.name){
+      const old = id ? state.members.find(x=>String(x.id)===String(id)) : null;
+      const diffs = old ? memberDiff(old, body) : [];
+      return `a modifié la fiche de ${q(body.name)}` + (diffs.length ? " (" + diffs.join(" ; ") + ")" : "");
+    }
     if(method === "DELETE" && id){
       const m = state.members.find(x=>String(x.id)===String(id));
       return `a supprimé la fiche de ${q(m ? m.name : "un membre")}`;
@@ -205,12 +223,28 @@ function describeChange(path, opts){
   if(table === "member_events"){
     if(method === "POST" && body){
       const m = state.members.find(x=>String(x.id)===String(body.member_id));
-      return `a ajouté un événement${m ? " pour " + q(m.name) : ""}`;
+      return `a ajouté l'actualité ${eventLabel(body.type)}${body.event_date ? " du " + fmtDateFr(body.event_date) : ""}${m ? " pour " + q(m.name) : ""}${body.note ? " (" + String(body.note).slice(0,60) + ")" : ""}`;
     }
     const ev = id ? state.memberEvents.find(x=>String(x.id)===String(id)) : null;
     const em = ev ? state.members.find(x=>String(x.id)===String(ev.member_id)) : null;
     if(method === "PATCH") return `a modifié l'actualité${em ? " de " + q(em.name) : ""}`;
     if(method === "DELETE") return `a supprimé l'actualité${ev ? " " + eventLabel(ev.type) : ""}${em ? " de " + q(em.name) : ""}`;
+    return null;
+  }
+  if(table === "person_links"){
+    const nm = k => { const n = canon().names.get(k); return n ? Array.from(n.raws.keys())[0] : k; };
+    if(method === "POST" && body) return body.kind === "same" ? `a lié les noms ${q(nm(body.key_a))} et ${q(nm(body.key_b))} (même personne)` : `a séparé ${q(nm(body.key_a))} et ${q(nm(body.key_b))} (deux personnes différentes)`;
+    if(method === "DELETE") return "a supprimé un lien entre deux noms";
+    return null;
+  }
+  if(table === "hac_config"){
+    let rows = []; try { rows = JSON.parse(opts.body || "[]"); } catch(e) {}
+    const mt = Array.isArray(rows) ? rows.find(r=>r.key==="montant") : null, db = Array.isArray(rows) ? rows.find(r=>r.key==="debut") : null;
+    return "a modifié les réglages des cotisations du HAC" + (mt ? " : " + money(mt.value) + " par mois" : "") + (db ? " (à partir de " + ymLabel(db.value) + ")" : "");
+  }
+  if(table === "hac_amounts"){
+    if(method === "POST" && body) return `a fixé la cotisation de ${q(hacMemberName(body.member_id))} à ${money(body.amount)} par mois`;
+    if(method === "DELETE"){ const mm = path.match(/member_id=eq\.([^&]+)/); return "a rétabli la cotisation par défaut" + (mm ? " de " + q(hacMemberName(decodeURIComponent(mm[1]))) : ""); }
     return null;
   }
   if(table === "departments"){
@@ -233,6 +267,14 @@ function notifyChange(path, opts){
   const what = describeChange(path, opts || {});
   if(!what) return;
   ntfySend(`${state.session.name} ${what}`);
+  logAction(what);
+}
+// Trace explicite dans le Journal : qui a fait quoi, et quand
+function logAction(what){
+  if(!state.journalReady || !state.session) return;
+  sb("journal_actions", { method:"POST", body: JSON.stringify([{ admin_name: state.session.name, action: what }]) })
+    .then(r=>{ if(Array.isArray(r) && r[0]) state.journalLogs = [r[0]].concat(state.journalLogs); })
+    .catch(()=>{});
 }
 function testNotification(){
   ntfySend(`${state.session ? state.session.name : "Un administrateur"} teste les notifications.`, "Test — Registre des membres");
@@ -296,6 +338,7 @@ const state = {
   members: [],
   memberEvents: [],
   personLinks: [],
+  journalLogs: [], journalReady: false, journalFilter: "",
   bul: { open:false, date:"", msg:"", verse:"", verseRef:"", opts:{ presence:true, activites:true, pj:true, nouveaux:true, cotis:false }, busy:false, err:"" },
   hac: { open:false, tab:"cot", month:"", year:"", pjMode:"cas", caseId:null, modal:null, form:null, err:"", confirm:null },
   hacData: { loaded:false, ready:false, payments:[], cases:[], casePay:[], amounts:{}, config:{} },
@@ -404,6 +447,11 @@ function startPolling(){
       if(Array.isArray(conns)) state.connexions = conns;
       const plk = await sb("person_links?select=*").catch(()=>null);
       if(Array.isArray(plk)) state.personLinks = plk;
+      if(state.journalReady){
+        const latest = state.journalLogs.length ? state.journalLogs[0].created_at : "";
+        const more = await sb("journal_actions?select=*&order=created_at.asc" + (latest ? "&created_at=gt." + encodeURIComponent(latest) : "&limit=300")).catch(()=>null);
+        if(Array.isArray(more) && more.length) state.journalLogs = more.slice().reverse().concat(state.journalLogs).slice(0,400);
+      }
       if(state.hac.open) await loadHac();
       const activity = computeActivity();
       if(state.notifiedIds){
@@ -435,7 +483,7 @@ async function init(){
 }
 
 async function loadData(){
-  const [depts, mems, evs, att, acts, types, conns, plinks] = await Promise.all([
+  const [depts, mems, evs, att, acts, types, conns, plinks, jlogs] = await Promise.all([
     sb("departments?select=*&order=created_at.asc"),
     sb("members?select=*&order=added_at.desc"),
     sb("member_events?select=*&order=event_date.desc"),
@@ -444,7 +492,9 @@ async function loadData(){
     sb("activity_types?select=*&order=created_at.asc").catch(()=>null),
     sb("connexions?select=*&order=created_at.desc&limit=100").catch(()=>[]),
     sb("person_links?select=*").catch(()=>[]),
+    sb("journal_actions?select=*&order=created_at.desc&limit=300").catch(()=>null),
   ]);
+  if(Array.isArray(jlogs)){ state.journalLogs = jlogs; state.journalReady = true; } else { state.journalReady = false; }
   state.personLinks = Array.isArray(plinks) ? plinks : [];
   state.connexions = Array.isArray(conns) ? conns : [];
   if(Array.isArray(types)){ state.activityTypes = types; state.activityTypesReady = true; }
@@ -2064,6 +2114,52 @@ function renderBulletinModal(){
   `;
 }
 
+// ---------------- JOURNAL : qui a fait quoi, quand ----------------
+function journalIcon(a){
+  if(a.kind === "login") return "🔑";
+  if(a.kind !== "log") return "";
+  const t = String(a.text||"").toLowerCase();
+  if(/supprim|retiré/.test(t)) return "🗑️";
+  if(/modifi|renomm|rétabli|fixé|séparé/.test(t)) return "✏️";
+  if(/ajout|enregistr|créé|ouvert|lié/.test(t)) return "➕";
+  return "•";
+}
+function journalDay(at){
+  const d = new Date(at), t = new Date(), y = new Date(); y.setDate(t.getDate()-1);
+  const k = x => x.getFullYear() + "-" + x.getMonth() + "-" + x.getDate();
+  if(k(d) === k(t)) return "Aujourd'hui";
+  if(k(d) === k(y)) return "Hier";
+  const s2 = d.toLocaleDateString("fr-FR",{ weekday:"long", day:"numeric", month:"long", year:"numeric" });
+  return s2.charAt(0).toUpperCase() + s2.slice(1);
+}
+function journalClock(at){ return new Date(at).toLocaleTimeString("fr-FR",{ hour:"2-digit", minute:"2-digit" }); }
+function setJournalFilter(v){ state.journalFilter = v; render(); }
+function renderJournalBody(activity){
+  const f = state.journalFilter || "";
+  const admins = Array.from(new Set(activity.map(a=>a.by).filter(Boolean))).sort((x,y)=>NAME_COLLATOR.compare(x,y));
+  let list = activity;
+  if(f === "__del__") list = activity.filter(a=>/supprim/i.test(a.text||""));
+  else if(f) list = activity.filter(a=>a.by === f);
+  const chip = (v,label) => `<button onclick='setJournalFilter(${attrJs(v)})' style="flex-shrink:0;border:none;border-radius:999px;padding:8px 13px;font-size:12px;font-weight:700;${f===v?"background:linear-gradient(135deg,var(--gold),var(--gold2));color:#16112A;":"background:var(--inputbg);color:var(--muted);"}">${esc(label)}</button>`;
+  const chips = activity.length ? `<div style="display:flex;gap:8px;overflow-x:auto;padding-bottom:6px;margin-bottom:10px;">${chip("","Tout")}${admins.map(n=>chip(n,n)).join("")}${chip("__del__","🗑️ Suppressions")}</div>` : "";
+  if(activity.length === 0) return `<div class="glass" style="overflow:hidden;"><div style="text-align:center;padding:60px 16px;"><p class="font-display" style="font-size:18px;margin:0 0 4px;">Rien à signaler</p><p style="color:var(--muted);font-size:14px;margin:0;">Les actions des administrateurs apparaîtront ici.</p></div></div>`;
+  if(list.length === 0) return chips + `<div class="glass" style="padding:30px 16px;text-align:center;"><p style="color:var(--muted);font-size:14px;margin:0;">Aucune action pour ce filtre.</p></div>`;
+  const shown = list.slice(0, 200);
+  let out = "", lastDay = "";
+  shown.forEach(a=>{
+    const day = journalDay(a.at);
+    if(day !== lastDay){ out += `<div style="padding:10px 16px 6px;font-size:11px;font-weight:700;letter-spacing:.04em;color:var(--muted);text-transform:uppercase;background:rgba(43,30,90,0.04);">${esc(day)}</div>`; lastDay = day; }
+    const c = adminColorFor(a.by), ic = journalIcon(a);
+    out += `<div class="ledger-row" style="padding:12px 16px;display:flex;gap:12px;">
+      <div style="width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex-shrink:0;background:${hexToRgba(c,0.15)}">${ic ? `<span style="font-size:14px;">${ic}</span>` : `<div style="width:8px;height:8px;border-radius:50%;background:${c}"></div>`}</div>
+      <div style="flex:1;min-width:0;">
+        <p style="font-size:14px;margin:0;line-height:1.4;"><span style="font-weight:700;color:${c}">${esc(a.by || "Un administrateur")}</span> ${esc(a.text)}</p>
+        <p style="font-size:11px;color:var(--muted2);margin:3px 0 0;">${esc(journalClock(a.at))}${journalDay(a.at) === "Aujourd'hui" ? " · " + esc(timeAgo(a.at)) : ""}</p>
+      </div></div>`;
+  });
+  return chips + `<div class="glass" style="overflow:hidden;">${out}</div>` + (list.length > 200 ? `<p style="font-size:11px;color:var(--muted2);text-align:center;margin:10px 0 0;">Les 200 actions les plus récentes sont affichées.</p>` : "");
+}
+
 function openNewActivity(){
   state.activityForm = { title:"", date:"", time:"", place:"", category: (state.actFilter!=="all" && state.actFilter!=="__none__") ? state.actFilter : "", description:"" };
   state.activityPanel = "new";
@@ -2199,10 +2295,18 @@ function openTab(t){ state.tab = t; render(); if(t==="journal") markSeen().then(
 
 function computeActivity(){
   const items = [];
+  // Journal explicite (table journal_actions) : une ligne par action, avec son détail
+  let firstLog = null;
+  for(const l of (state.journalLogs||[])){
+    if(!l.created_at) continue;
+    items.push({ id:`log_${l.id}`, at:l.created_at, isEdit:false, kind:"log", by:l.admin_name, text:l.action });
+    if(!firstLog || l.created_at < firstLog) firstLog = l.created_at;
+  }
+  // Anciennes actions (avant le journal explicite) : reconstituées à partir des fiches
   for(const m of state.members){
     const dept = state.departments.find(d=>d.id===m.dept_id);
-    if(m.added_at) items.push({ id:`${m.id}_add`, at:m.added_at, isEdit:false, by:m.added_by, text:`a ajouté ${m.name}${dept?` dans "${dept.name}"`:""}` });
-    if(m.updated_at && m.updated_at !== m.added_at) items.push({ id:`${m.id}_upd`, at:m.updated_at, isEdit:true, by:m.updated_by||m.added_by, text:`a modifié la fiche de ${m.name}` });
+    if(m.added_at && (!firstLog || m.added_at < firstLog)) items.push({ id:`${m.id}_add`, at:m.added_at, isEdit:false, by:m.added_by, text:`a ajouté ${m.name}${dept?` dans "${dept.name}"`:""}` });
+    if(m.updated_at && m.updated_at !== m.added_at && (!firstLog || m.updated_at < firstLog)) items.push({ id:`${m.id}_upd`, at:m.updated_at, isEdit:true, by:m.updated_by||m.added_by, text:`a modifié la fiche de ${m.name}` });
   }
   for(const c of (state.connexions||[])){
     if(c.created_at) items.push({ id:`conn_${c.id}`, at:c.created_at, isEdit:false, kind:"login", by:c.admin_name, text:"s'est connecté(e) à l'application" });
@@ -2440,20 +2544,7 @@ function renderMain(){
 
   let body = "";
   if(state.tab === "journal"){
-    body = `<div class="glass" style="overflow:hidden;">
-      ${activity.length===0 ? `<div style="text-align:center;padding:60px 16px;"><p class="font-display" style="font-size:18px;margin:0 0 4px;">Rien à signaler</p><p style="color:var(--muted);font-size:14px;margin:0;">Les ajouts et modifications apparaîtront ici.</p></div>` :
-        activity.map(a=>{ const c = adminColorFor(a.by); return `
-          <div class="ledger-row" style="padding:14px 16px;display:flex;gap:12px;">
-            <div style="width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex-shrink:0;background:${hexToRgba(c,0.15)}">
-              ${a.kind==="login" ? `<span style="font-size:14px;">🔑</span>` : `<div style="width:8px;height:8px;border-radius:50%;background:${c}"></div>`}
-            </div>
-            <div style="flex:1;min-width:0;">
-              <p style="font-size:14px;margin:0;"><span style="font-weight:600;color:${c}">${esc(a.by)}</span> ${esc(a.text)}</p>
-              <p style="font-size:11px;color:var(--muted2);margin:3px 0 0;">${timeAgo(a.at)}</p>
-            </div>
-          </div>
-        `;}).join("")}
-    </div>`;
+    body = renderJournalBody(activity);
   } else if(state.tab === "rubriques" && !state.selectedDept){
     body = state.departments.length===0 ? `
       <div class="glass" style="text-align:center;padding:70px 16px;">
