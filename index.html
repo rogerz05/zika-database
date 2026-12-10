@@ -209,6 +209,12 @@ function describeChange(path, opts){
     if(method === "DELETE"){ const p = id ? state.musData.payments.find(x=>String(x.id)===String(id)) : null; return "a supprimé une cotisation du groupe musical" + (p ? " de " + q(musMemberName(p.member_id)) + " (" + ymLabel(p.month) + ")" : ""); }
     return null;
   }
+  if(table === "mus_caisse"){
+    if(method === "POST" && body) return body.kind==="depense" ? `a enregistré une dépense du groupe musical : ${q(body.nature)} — ${money(body.amount)}` : `a enregistré une entrée du groupe musical : ${q(body.nature)} — ${money(body.amount)}`;
+    if(method === "PATCH") return "a modifié une opération de la caisse du groupe musical";
+    if(method === "DELETE"){ const r = id ? (state.musData.caisse||[]).find(x=>String(x.id)===String(id)) : null; return "a supprimé une opération de la caisse du groupe musical" + (r ? " : " + q(r.nature) + " — " + money(r.amount) : ""); }
+    return null;
+  }
   if(table === "mus_cases"){
     if(method === "POST" && body) return `a ouvert un cas de ${body.kind==="joie"?"joie":"peine"} au groupe musical : ${q(body.title)}`;
     if(method === "PATCH" && body && body.title) return `a modifié le cas du groupe musical ${q(body.title)}`;
@@ -1909,7 +1915,9 @@ async function loadMus(){
     ]);
     const amounts = {}; am.forEach(a=>{ amounts[String(a.member_id)] = +a.amount; });
     const config = {}; cfg.forEach(c=>{ config[c.key] = c.value; });
-    state.musData = { loaded:true, ready:true, payments:pay, cases:cas, casePay:cp, amounts, config };
+    let caisse = [], caisseReady = false;
+    try { caisse = await sb("mus_caisse?select=*&order=op_date.desc,created_at.desc"); caisseReady = true; } catch(e){ caisse = []; caisseReady = false; }
+    state.musData = { loaded:true, ready:true, payments:pay, cases:cas, casePay:cp, amounts, config, caisse, caisseReady };
   } catch(e){ state.musData.loaded = true; state.musData.ready = false; }
 }
 function openMus(){ state.mus.open = true; state.mus.caseId = null; state.mus.confirm = null; render(); loadMus().then(()=>{ if(state.mus.open) render(); }); }
@@ -2308,6 +2316,59 @@ function renderMusConfig(){
       ${ms.map(m=>`<div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;"><span style="flex:1;font-size:13px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.name)}</span><input type="number" min="0" inputmode="numeric" value="${state.musData.amounts[String(m.id)] !== undefined ? state.musData.amounts[String(m.id)] : ""}" placeholder="${musDefaultAmount() || "—"}" onchange="saveMusAmount('${m.id}', this.value)" style="width:110px;text-align:right;" /></div>`).join("") || `<p style="font-size:13px;color:var(--muted);margin:0;">Aucun membre dans la rubrique du groupe musical.</p>`}
     </div>`;
 }
+// ----- Caisse : entrées, dépenses, solde -----
+const MUS_NAT_ENTREE = ["Don","Offrande","Prestation / concert","Vente","Autre"];
+const MUS_NAT_DEPENSE = ["Achat de matériel","Réparation","Transport","Restauration","Location de salle","Tenue / habits","Soutien à un membre","Autre"];
+function musCaisseRows(){ return (state.musData.caisse || []); }
+function musCaisseSums(year){
+  const rows = musCaisseRows().filter(r=>!year || String(r.op_date||"").slice(0,4)===String(year));
+  const pays = state.musData.payments.filter(p=>!year || String(p.paid_on||"").slice(0,4)===String(year));
+  const cot = pays.reduce((t,p)=>t+(+p.amount||0),0);
+  const ent = rows.filter(r=>r.kind==="entree").reduce((t,r)=>t+(+r.amount||0),0);
+  const dep = rows.filter(r=>r.kind==="depense").reduce((t,r)=>t+(+r.amount||0),0);
+  return { cot, ent, dep, entTot: cot + ent, solde: cot + ent - dep, rows };
+}
+function renderMusCaisse(){
+  const yr = musYear();
+  if(!state.musData.caisseReady) return `<div class="glass" style="padding:18px;"><p class="font-display" style="font-size:16px;margin:0 0 6px;">💼 Caisse du groupe musical</p><p style="font-size:13px;color:var(--muted);margin:0 0 8px;">Cette section n'est pas encore activée sur le serveur.</p><p style="font-size:12px;color:var(--muted2);margin:0;">Exécute le fichier <b>mus-caisse.sql</b> dans Supabase (SQL Editor), puis rouvre cette page.</p></div>`;
+  const S = musCaisseSums(yr), T = musCaisseSums("");
+  const stat = (l,v,e,col) => `<div class="glass" style="flex:1;padding:10px 12px;min-width:0;"><div style="font-size:11px;color:var(--muted);">${l}</div><div class="font-display" style="font-size:16px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${col?"color:"+col+";":""}">${v}</div>${e?`<div style="font-size:11px;color:var(--muted2);margin-top:2px;">${e}</div>`:""}</div>`;
+  const nav = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;"><button class="glass" onclick="musYearShift(-1)" style="width:44px;height:44px;border:none;font-size:20px;">‹</button><div class="font-display" style="flex:1;text-align:center;font-size:18px;">${yr}</div><button class="glass" onclick="musYearShift(1)" style="width:44px;height:44px;border:none;font-size:20px;">›</button></div>`;
+  const green = "#0F7B4D", red = "var(--coral)";
+  const cards = `<div style="display:flex;gap:8px;margin-bottom:8px;">${stat("Entrées "+yr, money(S.entTot), "dont cotisations : "+money(S.cot))}${stat("Dépenses "+yr, money(S.dep), "", red)}</div><div style="display:flex;gap:8px;margin-bottom:12px;">${stat("Solde "+yr, money(S.solde), "", S.solde<0?red:green)}${stat("Solde total en caisse", money(T.solde), "toutes années", T.solde<0?red:green)}</div>`;
+  const btns = `<div style="display:flex;gap:8px;margin-bottom:12px;"><button onclick="openMusCaisse('entree')" style="flex:1;border:none;border-radius:14px;padding:12px;font-size:13px;font-weight:700;background:var(--inputbg);color:#0F7B4D;">➕ Entrée</button><button onclick="openMusCaisse('depense')" style="flex:1;border:none;border-radius:14px;padding:12px;font-size:13px;font-weight:700;background:var(--inputbg);color:var(--coral);">➖ Dépense</button></div>`;
+  // dépenses par nature
+  const byNat = new Map();
+  S.rows.filter(r=>r.kind==="depense").forEach(r=>{ const k = String(r.nature||"Autre").trim() || "Autre"; byNat.set(k, (byNat.get(k)||0) + (+r.amount||0)); });
+  const natList = Array.from(byNat.entries()).sort((a,b)=>b[1]-a[1]);
+  const natBox = natList.length ? `<div class="glass" style="padding:12px 14px;margin-bottom:12px;"><div class="font-display" style="font-size:14px;margin-bottom:8px;">Dépenses par nature</div>${natList.map(([k,v])=>`<div style="display:flex;gap:8px;font-size:13px;padding:4px 0;"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(k)}</span><span style="font-weight:700;">${esc(nf0h(v))}</span><span style="min-width:38px;text-align:right;color:var(--muted2);">${S.dep?Math.round(v/S.dep*100):0} %</span></div>`).join("")}</div>` : "";
+  // liste des opérations de l'année
+  const ops = S.rows.slice().sort((a,b)=>String(b.op_date).localeCompare(String(a.op_date)));
+  const list = ops.length ? `<div class="glass" style="overflow:hidden;">${ops.map(r=>{ const e = r.kind==="entree"; return `<div class="ledger-row" style="display:flex;align-items:center;gap:8px;padding:10px 14px;"><div style="flex:1;min-width:0;"><div style="font-size:13px;font-weight:700;">${e?"🟢":"🔴"} ${esc(r.nature||"")}</div><div style="font-size:11px;color:var(--muted2);margin-top:2px;">${esc(fmtDateFr(String(r.op_date).slice(0,10)))}${r.note?" · "+esc(r.note):""}</div></div><div style="font-size:13px;font-weight:700;color:${e?"#0F7B4D":"var(--coral)"};white-space:nowrap;">${e?"+":"−"}${esc(nf0h(r.amount))}</div><button onclick="editMusCaisse('${r.id}')" style="background:var(--inputbg);border:none;border-radius:8px;padding:6px 8px;font-size:12px;">✏</button><button onclick="delMusCaisse('${r.id}')" style="background:var(--inputbg);border:none;border-radius:8px;padding:6px 8px;font-size:12px;">🗑</button></div>`; }).join("")}</div>` : `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucune entrée ni dépense enregistrée en ${yr}.</div>`;
+  return nav + cards + btns + natBox + `<div class="font-display" style="font-size:14px;margin-bottom:8px;">Opérations de ${yr}</div>` + list + `<p style="font-size:11px;color:var(--muted2);margin:8px 0 0;">Les cotisations des membres sont comptées automatiquement dans les entrées (par date de versement). Montants en FCFA.</p>`;
+}
+function openMusCaisse(kind){
+  state.mus.modal = "caisse"; state.mus.err = "";
+  state.mus.form = { kind, amount:"", nature:"", note:"", date: exportDate(), editId:null };
+  render();
+}
+function editMusCaisse(id){
+  const r = musCaisseRows().find(x=>String(x.id)===String(id)); if(!r) return;
+  state.mus.modal = "caisse"; state.mus.err = "";
+  state.mus.form = { kind:r.kind, amount:r.amount, nature:r.nature||"", note:r.note||"", date:String(r.op_date||"").slice(0,10), editId:r.id };
+  render();
+}
+async function saveMusCaisse(){
+  const f = state.mus.form;
+  const amount = +document.getElementById("hk-amount").value, nature = document.getElementById("hk-nature").value.trim();
+  const date = document.getElementById("hk-date").value || exportDate(), note = document.getElementById("hk-note").value.trim();
+  if(!(amount > 0) || !nature){ state.mus.err = (f.kind==="depense" ? "Indique la nature de la dépense" : "Indique la nature de l'entrée") + " et un montant supérieur à 0."; render(); return; }
+  await musRun(async()=>{
+    if(f.editId) await sb(`mus_caisse?id=eq.${f.editId}`, { method:"PATCH", body: JSON.stringify({ amount, nature, note, op_date:date }) });
+    else await sb("mus_caisse", { method:"POST", body: JSON.stringify([{ kind:f.kind, amount, nature, note, op_date:date, created_by: state.session.name }]) });
+  });
+}
+async function delMusCaisse(id){ if(!confirm("Supprimer cette opération ?")) return; await musRun(()=>sb(`mus_caisse?id=eq.${id}`, { method:"DELETE" })); }
 // ----- Fenêtres (paiement, cas, participation) -----
 function renderMusModal(){
   const h = state.mus, f = h.form;
@@ -2324,6 +2385,16 @@ function renderMusModal(){
         <div><label class="label">Note (facultatif)</label><input id="hp-note" value="${esc(f.note)}" /></div>
         ${list.length ? `<div><div class="label">Déjà enregistré pour ${esc(ymLabel(f.month))}</div>${list.map(p=>`<div style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:13px;"><span style="flex:1;">${esc(money(p.amount))} · ${esc(fmtDateFr(String(p.paid_on).slice(0,10)))}${p.note?" · "+esc(p.note):""}</span><button onclick="editMusPay('${p.id}')" style="background:var(--inputbg);border:none;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;color:var(--teal);">✏ Modifier</button><button onclick="delMusPay('${p.id}')" style="background:var(--inputbg);border:none;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;color:var(--coral);">🗑 Supprimer</button></div>`).join("")}</div>` : ""}
       </div>`, "saveMusPay()");
+  }
+  if(h.modal === "caisse"){
+    const dep = f.kind==="depense", opts = (dep ? MUS_NAT_DEPENSE : MUS_NAT_ENTREE);
+    return wrap((f.editId ? "Modifier — " : "") + (dep ? "Nouvelle dépense" : "Nouvelle entrée"), `
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div><label class="label">${dep ? "Nature de la dépense *" : "Nature de l'entrée *"}</label><input id="hk-nature" list="hk-nat-list" value="${esc(f.nature)}" placeholder="${dep ? "Ex. : Achat de micros" : "Ex. : Don d'un frère"}" /><datalist id="hk-nat-list">${opts.map(o=>`<option value="${esc(o)}"></option>`).join("")}</datalist></div>
+        <div><label class="label">Montant (FCFA) *</label><input id="hk-amount" type="number" min="1" inputmode="numeric" value="${esc(f.amount)}" /></div>
+        <div><label class="label">Date</label><input id="hk-date" type="date" value="${esc(f.date)}" /></div>
+        <div><label class="label">Détail (facultatif)</label><input id="hk-note" value="${esc(f.note)}" placeholder="${dep ? "Ex. : 2 micros chez le fournisseur X" : ""}" /></div>
+      </div>`, "saveMusCaisse()");
   }
   if(h.modal === "case"){
     const ms = musMembers();
@@ -2357,8 +2428,8 @@ function renderMusHome(){
   if(!state.musData.loaded) return back + `<div class="glass" style="padding:18px;"><p class="font-display" style="font-size:16px;margin:0 0 6px;">💰 Cotisations, peines et joies</p><p style="font-size:13px;color:var(--muted);margin:0;">Chargement…</p></div>`;
   if(!state.musData.ready) return back + `<div class="glass" style="padding:18px;"><p class="font-display" style="font-size:16px;margin:0 0 6px;">💰 Cotisations, peines et joies</p><p style="font-size:13px;color:var(--muted);margin:0 0 8px;">Cette section n'est pas encore activée sur le serveur.</p><p style="font-size:12px;color:var(--muted2);margin:0;">Lance le fichier <b>cotisations-mus.sql</b> dans Supabase (projet zika-database), puis recharge l'appli.</p></div>`;
   const seg = (v,l)=>`<button onclick="setMusTab('${v}')" style="flex:1;border:none;border-radius:12px;padding:10px 2px;font-size:12px;font-weight:700;${h.tab===v?"background:#fff;color:#16112A;box-shadow:0 2px 8px rgba(43,30,90,0.12);":"background:transparent;color:var(--muted);"}">${l}</button>`;
-  const tabs = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:14px;">${seg("cot","Mois")}${seg("an","Année")}${seg("pj","Peines et joies")}${seg("cfg","Réglages")}</div>`;
-  const body = h.tab==="an" ? renderMusYear() : h.tab==="pj" ? renderMusPJ() : h.tab==="cfg" ? renderMusConfig() : renderMusMonth();
+  const tabs = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:14px;">${seg("cot","Mois")}${seg("an","Année")}${seg("pj","Peines et joies")}${seg("caisse","Caisse")}${seg("cfg","Réglages")}</div>`;
+  const body = h.tab==="an" ? renderMusYear() : h.tab==="pj" ? renderMusPJ() : h.tab==="caisse" ? renderMusCaisse() : h.tab==="cfg" ? renderMusConfig() : renderMusMonth();
   return back + `<div class="font-display" style="font-size:17px;margin-bottom:10px;">💰 Groupe musical — Cotisations, peines et joies</div><button onclick="openNewMember('${musDeptId()}')" style="width:100%;margin-bottom:12px;border:none;border-radius:14px;padding:12px;font-size:13px;font-weight:700;background:var(--inputbg);color:var(--text,inherit);">➕ Ajouter un membre au groupe musical</button>` + tabs + body;
 }
 
