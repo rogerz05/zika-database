@@ -3094,6 +3094,7 @@ function renderMain(){
       </div>
       ${isHacDept(state.selectedDept) ? `<button onclick="openHac()" style="width:100%;margin-bottom:10px;border:none;border-radius:16px;padding:14px;font-size:14px;font-weight:700;color:#16112A;background:linear-gradient(135deg,var(--gold),var(--gold2));">💰 Cotisations, peines et joies</button>` : ""}
       ${isMusDept(state.selectedDept) ? `<button onclick="openMus()" style="width:100%;margin-bottom:10px;border:none;border-radius:16px;padding:14px;font-size:14px;font-weight:700;color:#16112A;background:linear-gradient(135deg,var(--gold),var(--gold2));">💰 Cotisations, peines et joies du groupe</button>` : ""}
+      ${isMusDept(state.selectedDept) ? `<p style="font-size:11px;color:var(--muted2);margin:-2px 0 10px;">ℹ️ Les membres de cette rubrique ne sont pas comptés dans le total des membres de l'église.</p>` : ""}
       <button class="btn-teal" style="width:100%;margin-bottom:10px;" onclick="openWhatsAppGroup()">📱 Message groupé WhatsApp</button>
       <div style="display:flex;gap:8px;margin-bottom:16px;">
         <button class="glass" style="flex:1;padding:12px;font-size:13px;font-weight:700;border:none;" onclick="exportDeptExcel()">📊 Exporter Excel</button>
