@@ -203,6 +203,23 @@ function describeChange(path, opts){
     if(method === "DELETE" && id) return "a supprimé une participation à un cas HAC";
     return null;
   }
+  if(table === "mus_payments"){
+    if(method === "POST" && body) return `a enregistré la cotisation du groupe musical de ${q(musMemberName(body.member_id))} (${ymLabel(body.month)}) : ${money(body.amount)}`;
+    if(method === "PATCH") return "a modifié une cotisation du groupe musical";
+    if(method === "DELETE"){ const p = id ? state.musData.payments.find(x=>String(x.id)===String(id)) : null; return "a supprimé une cotisation du groupe musical" + (p ? " de " + q(musMemberName(p.member_id)) + " (" + ymLabel(p.month) + ")" : ""); }
+    return null;
+  }
+  if(table === "mus_cases"){
+    if(method === "POST" && body) return `a ouvert un cas de ${body.kind==="joie"?"joie":"peine"} au groupe musical : ${q(body.title)}`;
+    if(method === "PATCH" && body && body.title) return `a modifié le cas du groupe musical ${q(body.title)}`;
+    if(method === "DELETE" && id){ const c = state.musData.cases.find(x=>String(x.id)===String(id)); return "a supprimé le cas du groupe musical " + q(c ? c.title : ""); }
+    return null;
+  }
+  if(table === "mus_case_pay"){
+    if(method === "POST" && body){ const c = state.musData.cases.find(x=>String(x.id)===String(body.case_id)); return `a enregistré la participation de ${q(musMemberName(body.member_id))} au cas ${q(c ? c.title : "")} : ${money(body.amount)}`; }
+    if(method === "DELETE" && id) return "a supprimé une participation à un cas du groupe musical";
+    return null;
+  }
   if(table === "activity_types"){
     if(method === "POST" && body) return `a créé le type d'activité ${q(body.name)}`;
     if(method === "PATCH" && body && body.name) return `a modifié le type d'activité ${q(body.name)}`;
@@ -245,6 +262,16 @@ function describeChange(path, opts){
   if(table === "hac_amounts"){
     if(method === "POST" && body) return `a fixé la cotisation de ${q(hacMemberName(body.member_id))} à ${money(body.amount)} par mois`;
     if(method === "DELETE"){ const mm = path.match(/member_id=eq\.([^&]+)/); return "a rétabli la cotisation par défaut" + (mm ? " de " + q(hacMemberName(decodeURIComponent(mm[1]))) : ""); }
+    return null;
+  }
+  if(table === "mus_config"){
+    let rows = []; try { rows = JSON.parse(opts.body || "[]"); } catch(e) {}
+    const mt = Array.isArray(rows) ? rows.find(r=>r.key==="montant") : null, db = Array.isArray(rows) ? rows.find(r=>r.key==="debut") : null;
+    return "a modifié les réglages des cotisations du groupe musical" + (mt ? " : " + money(mt.value) + " par mois" : "") + (db ? " (à partir de " + ymLabel(db.value) + ")" : "");
+  }
+  if(table === "mus_amounts"){
+    if(method === "POST" && body) return `a fixé la cotisation de ${q(musMemberName(body.member_id))} à ${money(body.amount)} par mois`;
+    if(method === "DELETE"){ const mm = path.match(/member_id=eq\.([^&]+)/); return "a rétabli la cotisation par défaut" + (mm ? " de " + q(musMemberName(decodeURIComponent(mm[1]))) : ""); }
     return null;
   }
   if(table === "departments"){
@@ -342,6 +369,8 @@ const state = {
   bul: { open:false, date:"", msg:"", verse:"", verseRef:"", opts:{ presence:true, activites:true, pj:true, nouveaux:true, cotis:false }, busy:false, err:"" },
   hac: { open:false, tab:"cot", month:"", year:"", pjMode:"cas", caseId:null, modal:null, form:null, err:"", confirm:null },
   hacData: { loaded:false, ready:false, payments:[], cases:[], casePay:[], amounts:{}, config:{} },
+  mus: { open:false, tab:"cot", month:"", year:"", pjMode:"cas", caseId:null, modal:null, form:null, err:"", confirm:null },
+  musData: { loaded:false, ready:false, payments:[], cases:[], casePay:[], amounts:{}, config:{} },
   sq: "", sLoc: "", sMar: "", sSex: "", sDept: "",
   waList: null, waLabel: "",
   connexions: [],
@@ -453,6 +482,7 @@ function startPolling(){
         if(Array.isArray(more) && more.length) state.journalLogs = more.slice().reverse().concat(state.journalLogs).slice(0,400);
       }
       if(state.hac.open) await loadHac();
+      if(state.mus.open) await loadMus();
       const activity = computeActivity();
       if(state.notifiedIds){
         const newOnes = activity.filter(a => a.kind !== "login" && !state.notifiedIds.has(a.id) && a.by !== state.session.name);
@@ -462,7 +492,7 @@ function startPolling(){
         }
       }
       state.notifiedIds = new Set(activity.map(a=>a.id));
-      const modalOpen = state.panel || state.eventPanel || state.adminPanel || state.detailMember || state.activityPanel || state.typesPanel || state.announceId || state.hac.modal || state.bul.open;
+      const modalOpen = state.panel || state.eventPanel || state.adminPanel || state.detailMember || state.activityPanel || state.typesPanel || state.announceId || state.hac.modal || state.mus.modal || state.bul.open;
       if(!modalOpen) render();
     } catch(e){}
   }, 20000);
@@ -1848,6 +1878,491 @@ function renderHacHome(){
   return back + `<div class="font-display" style="font-size:17px;margin-bottom:12px;">💰 HAC — Cotisations, peines et joies</div>` + tabs + body;
 }
 
+// ---------------- GROUPE MUSICAL : COTISATIONS MENSUELLES + PEINES ET JOIES ----------------
+const MUS_MONTHS = ["Janv","Févr","Mars","Avr","Mai","Juin","Juil","Août","Sept","Oct","Nov","Déc"];
+function musMonth(){ return state.mus.month || curYm(); }
+function musYear(){ return state.mus.year || curYm().slice(0,4); }
+function musDeptId(){ const d = state.departments.find(x=>/musi|chorale|louange|orchestre/.test(personKey(x.name))); return d ? d.id : null; }
+function isMusDept(id){ return !!id && id === musDeptId(); }
+function musMembers(){ const id = musDeptId(); return state.members.filter(m=>m.dept_id===id).sort(byName); }
+function musMemberName(id){ const m = state.members.find(x=>String(x.id)===String(id)); return m ? String(m.name||"").trim() : "membre supprimé"; }
+function musDefaultAmount(){ return +state.musData.config.montant || 0; }
+function musStart(){ return state.musData.config.debut || (new Date().getFullYear() + "-01"); }
+function musAmountOf(mid){ const a = state.musData.amounts[String(mid)]; return (a !== undefined && a !== null) ? +a : musDefaultAmount(); }
+function musDue(mid, ym){ if(ym < musStart()) return 0; const a = musAmountOf(mid); return a > 0 ? a : 0; }
+function musPaid(mid, ym){ return state.musData.payments.filter(p=>String(p.member_id)===String(mid) && p.month===ym).reduce((t,p)=>t+(+p.amount||0),0); }
+function musStatus(mid, ym){
+  const due = musDue(mid, ym), paid = musPaid(mid, ym);
+  if(due === 0) return { k:"none", due, paid };
+  if(paid >= due) return { k:"paid", due, paid };
+  if(ym > curYm()) return { k:"future", due, paid };
+  return { k: paid > 0 ? "partial" : "unpaid", due, paid };
+}
+async function loadMus(){
+  try {
+    const [pay, cas, cp, am, cfg] = await Promise.all([
+      sb("mus_payments?select=*&order=paid_on.desc,created_at.desc"),
+      sb("mus_cases?select=*&order=case_date.desc"),
+      sb("mus_case_pay?select=*&order=paid_on.desc"),
+      sb("mus_amounts?select=*"),
+      sb("mus_config?select=*")
+    ]);
+    const amounts = {}; am.forEach(a=>{ amounts[String(a.member_id)] = +a.amount; });
+    const config = {}; cfg.forEach(c=>{ config[c.key] = c.value; });
+    state.musData = { loaded:true, ready:true, payments:pay, cases:cas, casePay:cp, amounts, config };
+  } catch(e){ state.musData.loaded = true; state.musData.ready = false; }
+}
+function openMus(){ state.mus.open = true; state.mus.caseId = null; state.mus.confirm = null; render(); loadMus().then(()=>{ if(state.mus.open) render(); }); }
+function closeMus(){ state.mus.open = false; state.mus.modal = null; render(); }
+function setMusTab(t){ state.mus.tab = t; state.mus.caseId = null; state.mus.confirm = null; render(); }
+function setMusMonth(v){ if(v) state.mus.month = v; render(); }
+function musMonthShift(n){ state.mus.month = ymShift(musMonth(), n); render(); }
+function musYearShift(n){ state.mus.year = String(+musYear() + n); render(); }
+function setMusMode(v){ state.mus.pjMode = v; render(); }
+function setMusCotView(v){ state.mus.cotView = v; render(); }
+function musCloseModal(){ state.mus.modal = null; state.mus.form = null; state.mus.err = ""; render(); }
+async function musRun(fn){
+  state.mus.err = "";
+  try { await fn(); await loadMus(); state.mus.modal = null; state.mus.form = null; state.mus.confirm = null; render(); }
+  catch(e){ state.mus.err = "Erreur : " + e.message; render(); }
+}
+// ----- Cotisations -----
+async function musQuickPay(mid, ym){
+  const st = musStatus(mid, ym), rest = st.due - st.paid;
+  if(rest <= 0) return;
+  await musRun(()=>sb("mus_payments", { method:"POST", body: JSON.stringify([{ member_id:String(mid), month:ym, amount:rest, paid_on:exportDate(), note:"", created_by: state.session.name }]) }));
+}
+function openMusPay(mid, ym){
+  const st = musStatus(mid, ym);
+  state.mus.modal = "pay"; state.mus.err = "";
+  state.mus.form = { mid:String(mid), month:ym, amount: Math.max(0, st.due - st.paid) || st.due || "", date: exportDate(), note:"", editId:null };
+  render();
+}
+function editMusPay(id){
+  const p = state.musData.payments.find(x=>String(x.id)===String(id)); if(!p) return;
+  state.mus.form = { mid:String(p.member_id), month:p.month, amount:p.amount, date:String(p.paid_on||"").slice(0,10), note:p.note||"", editId:p.id };
+  render();
+}
+async function saveMusPay(){
+  const f = state.mus.form;
+  const month = document.getElementById("hp-month").value, amount = +document.getElementById("hp-amount").value;
+  const date = document.getElementById("hp-date").value || exportDate(), note = document.getElementById("hp-note").value.trim();
+  if(!month || !(amount > 0)){ state.mus.err = "Indique le mois et un montant supérieur à 0."; render(); return; }
+  await musRun(async()=>{
+    if(f.editId) await sb(`mus_payments?id=eq.${f.editId}`, { method:"PATCH", body: JSON.stringify({ month, amount, paid_on:date, note }) });
+    else await sb("mus_payments", { method:"POST", body: JSON.stringify([{ member_id:f.mid, month, amount, paid_on:date, note, created_by: state.session.name }]) });
+  });
+}
+async function delMusPay(id){ if(!confirm("Supprimer ce paiement ?")) return; await musRun(()=>sb(`mus_payments?id=eq.${id}`, { method:"DELETE" })); state.mus.modal = "pay"; render(); }
+function musRemindUnpaid(){
+  const ym = musMonth();
+  const list = musMembers().filter(m=>{ const s = musStatus(m.id, ym); return (s.k==="unpaid" || s.k==="partial") && waNumber(m.contact); });
+  if(!list.length){ alert("Personne à relancer (impayés avec un numéro valide)."); return; }
+  state.waList = list; state.waLabel = "Impayés de " + ymLabel(ym);
+  state.waGreet = ""; state.waSent = {};
+  state.waText = "Bonjour {nom}, petit rappel : la cotisation mensuelle du groupe musical de " + ymLabel(ym).toLowerCase() + " (" + money(musDefaultAmount()) + ") n'a pas encore été reçue. Merci de passer la régler. Que Dieu vous bénisse !";
+  state.panel = "whatsapp"; render();
+}
+function renderMusMonth(){
+  const ym = musMonth(), ms = musMembers();
+  const rows = ms.map(m=>({ m, st: musStatus(m.id, ym) }));
+  const expected = rows.reduce((t,r)=>t+r.st.due,0), collected = rows.reduce((t,r)=>t+r.st.paid,0);
+  const rest = rows.reduce((t,r)=>t+Math.max(0, r.st.due - r.st.paid),0);
+  const rate = expected ? Math.round(Math.min(collected, expected) / expected * 100) : 0;
+  const stat = (l,v,e) => `<div class="glass" style="flex:1;padding:10px 12px;min-width:0;"><div style="font-size:11px;color:var(--muted);">${l}</div><div class="font-display" style="font-size:16px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${v}</div>${e?`<div style="font-size:11px;color:var(--muted2);margin-top:2px;">${e}</div>`:""}</div>`;
+  const nav = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;"><button class="glass" onclick="musMonthShift(-1)" style="width:44px;height:44px;border:none;font-size:20px;">‹</button><input type="month" value="${ym}" onchange="setMusMonth(this.value)" style="flex:1;text-align:center;" /><button class="glass" onclick="musMonthShift(1)" style="width:44px;height:44px;border:none;font-size:20px;">›</button></div>`;
+  const cards = `<div style="display:flex;gap:8px;margin-bottom:8px;">${stat("Attendu", money(expected))}${stat("Collecté", money(collected))}</div><div style="display:flex;gap:8px;margin-bottom:12px;">${stat("Reste à payer", money(rest))}${stat("Taux", rate + " %", rows.filter(r=>r.st.k==="paid").length + " / " + rows.filter(r=>r.st.due>0).length + " à jour")}</div>`;
+  const chip = k => ({ paid:["Payé","#DDF5EA","#0F7B4D"], partial:["Partiel","#FFF0D6","#9A6A00"], unpaid:["Impayé","#FFE1DD","#C23B2E"], future:["À venir","var(--inputbg)","var(--muted)"], none:["—","var(--inputbg)","var(--muted2)"] })[k];
+  const list = rows.map(({m,st})=>{
+    const c = chip(st.k);
+    const canPay = st.due > 0 && st.paid < st.due;
+    return `<div class="glass" style="padding:10px 12px;margin-bottom:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div onclick="openMusPay('${m.id}','${ym}')" style="flex:1 1 130px;min-width:0;cursor:pointer;"><div style="font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.name)}</div><div style="font-size:11px;color:var(--muted2);margin-top:2px;">${st.due ? money(st.paid) + " sur " + money(st.due) : (st.paid ? money(st.paid) + " versés" : "Hors cotisation")}</div></div>
+      <span style="font-size:11px;font-weight:700;border-radius:99px;padding:3px 9px;background:${c[1]};color:${c[2]};">${c[0]}</span>
+      ${canPay ? `<button onclick="musQuickPay('${m.id}','${ym}')" style="background:var(--teal);color:#0D2B28;border:none;border-radius:10px;padding:8px 10px;font-size:12px;font-weight:700;">✓ Payé</button>` : ""}
+      ${st.paid > 0 ? `<button onclick="musUndoPay('${m.id}','${ym}')" style="background:var(--inputbg);color:var(--coral);border:none;border-radius:10px;padding:8px 10px;font-size:12px;font-weight:700;">↩ Annuler</button>` : ""}
+      <button onclick="openMusPay('${m.id}','${ym}')" style="background:var(--inputbg);border:none;border-radius:10px;padding:8px 11px;font-size:14px;font-weight:700;">＋</button>
+    </div>`;
+  }).join("");
+  const relance = rest > 0 ? `<button class="btn-teal" style="width:100%;margin-bottom:12px;" onclick="musRemindUnpaid()">💬 Relancer les impayés par WhatsApp</button>` : "";
+  const before = ym < musStart() ? `<div class="glass" style="padding:12px 14px;margin-bottom:12px;font-size:12px;color:var(--muted);">Ce mois est <b>avant le début des cotisations</b> (${esc(ymLabel(musStart()))}), donc il n'est pas compté comme impayé. Tu peux quand même enregistrer un versement avec <b>＋</b>, ou reculer la date de début dans <button onclick="setMusTab('cfg')" style="background:none;border:none;color:#8B6A00;font-weight:700;padding:0;font-size:12px;">Réglages</button>.</div>` : "";
+  const warn = musDefaultAmount() <= 0 && Object.keys(state.musData.amounts).length === 0 ? `<div class="glass" style="padding:12px 14px;margin-bottom:12px;font-size:12px;color:var(--coral);">Aucun montant de cotisation défini : va dans <b>Réglages</b> pour fixer la cotisation mensuelle.</div>` : "";
+  return nav + warn + before + cards + relance + (ms.length ? list : `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans la rubrique du groupe musical.</div>`);
+}
+// ----- Année -----
+function musYearData(){
+  const yr = musYear(), ms = musMembers(), cur = curYm();
+  return ms.map(m=>{
+    const cells = []; let paid = 0, due = 0, late = 0;
+    for(let i=1;i<=12;i++){
+      const ym = yr + "-" + String(i).padStart(2,"0"), st = musStatus(m.id, ym);
+      cells.push({ ym, st });
+      paid += st.paid;
+      if(ym <= cur){ due += st.due; late += Math.max(0, st.due - st.paid); }
+    }
+    return { m, cells, paid, due, late };
+  });
+}
+function renderMusYear(){
+  const yr = musYear(), data = musYearData(), cur = curYm();
+  const totPaid = data.reduce((t,r)=>t+r.paid,0), totDue = data.reduce((t,r)=>t+r.due,0), totLate = data.reduce((t,r)=>t+r.late,0);
+  const rate = totDue ? Math.round(Math.min(totPaid, totDue) / totDue * 100) : 0;
+  const stat = (l,v,e) => `<div class="glass" style="flex:1;padding:10px 12px;min-width:0;"><div style="font-size:11px;color:var(--muted);">${l}</div><div class="font-display" style="font-size:16px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${v}</div>${e?`<div style="font-size:11px;color:var(--muted2);margin-top:2px;">${e}</div>`:""}</div>`;
+  const nav = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;"><button class="glass" onclick="musYearShift(-1)" style="width:44px;height:44px;border:none;font-size:20px;">‹</button><div class="font-display" style="flex:1;text-align:center;font-size:18px;">${yr}</div><button class="glass" onclick="musYearShift(1)" style="width:44px;height:44px;border:none;font-size:20px;">›</button></div>`;
+  const cards = `<div style="display:flex;gap:8px;margin-bottom:8px;">${stat("Collecté", money(totPaid))}${stat("Attendu à ce jour", money(totDue))}</div><div style="display:flex;gap:8px;margin-bottom:12px;">${stat("Impayés cumulés", money(totLate))}${stat("Taux de recouvrement", rate + " %")}</div>`;
+  const amt = state.mus.cotView !== "sym";
+  const cell = (mid) => ({ym,st}) => {
+    const tap = `onclick="openMusPay('${mid}','${ym}')" style="cursor:pointer;padding:7px ${amt?"3px":"4px"};`;
+    if(amt){
+      if(st.k==="none") return `<td ${tap}color:var(--muted2);font-size:11px;">·</td>`;
+      if(st.k==="paid") return `<td ${tap}color:#0F7B4D;font-weight:700;font-size:11px;white-space:nowrap;">${nf0h(st.paid)}</td>`;
+      if(st.k==="partial") return `<td ${tap}color:#9A6A00;font-weight:700;font-size:11px;white-space:nowrap;background:#FFF6DF;">${nf0h(st.paid)}</td>`;
+      if(st.k==="unpaid") return `<td ${tap}color:#C23B2E;font-weight:700;font-size:11px;background:#FFF1EF;">0</td>`;
+      return `<td ${tap}color:var(--muted2);font-size:11px;white-space:nowrap;">${st.paid ? nf0h(st.paid) : "·"}</td>`;
+    }
+    if(st.k==="paid") return `<td ${tap}color:#0F7B4D;font-weight:700;">✓</td>`;
+    if(st.k==="partial") return `<td ${tap}color:#B8890A;font-weight:700;">◐</td>`;
+    if(st.k==="unpaid") return `<td ${tap}color:#C23B2E;font-weight:700;background:#FFF1EF;">✕</td>`;
+    return `<td ${tap}color:var(--muted2);">·</td>`;
+  };
+  const th = MUS_MONTHS.map(m=>`<th style="font-size:10px;font-weight:700;color:var(--muted);padding:6px 3px;">${amt ? m : m.slice(0,1)}</th>`).join("");
+  const body = data.map(r=>`<tr><td style="text-align:left;padding:7px 8px;font-size:12px;font-weight:600;white-space:nowrap;max-width:130px;overflow:hidden;text-overflow:ellipsis;position:sticky;left:0;background:#fff;">${esc(r.m.name)}</td>${r.cells.map(cell(r.m.id)).join("")}<td style="font-size:11px;font-weight:700;padding:0 6px;white-space:nowrap;">${nf0h(r.paid)}</td><td style="font-size:11px;padding:0 6px;white-space:nowrap;color:${r.late>0?"#C23B2E":"var(--muted2)"};">${r.late>0?nf0h(r.late):"—"}</td></tr>`).join("");
+  const foot = (() => { const cols = []; for(let i=1;i<=12;i++){ cols.push(data.reduce((t,r)=>t+r.cells[i-1].st.paid,0)); } return cols; })();
+  const totalRow = `<tr style="border-top:2px solid var(--border);"><td style="text-align:left;padding:8px;font-size:12px;font-weight:700;position:sticky;left:0;background:#fff;">Total</td>${foot.map(v=>`<td style="font-size:11px;font-weight:700;padding:8px 3px;white-space:nowrap;">${v ? nf0h(v) : "·"}</td>`).join("")}<td style="font-size:11px;font-weight:700;padding:0 6px;white-space:nowrap;">${nf0h(totPaid)}</td><td style="font-size:11px;font-weight:700;padding:0 6px;white-space:nowrap;color:${totLate>0?"#C23B2E":"var(--muted2)"};">${totLate>0?nf0h(totLate):"—"}</td></tr>`;
+  const vseg = (v,l)=>`<button onclick="setMusCotView('${v}')" style="flex:1;border:none;border-radius:12px;padding:9px;font-size:12px;font-weight:700;${(amt?"amt":"sym")===v?"background:#fff;color:#16112A;box-shadow:0 2px 8px rgba(43,30,90,0.12);":"background:transparent;color:var(--muted);"}">${l}</button>`;
+  const vtoggle = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:10px;">${vseg("amt","Montants (FCFA)")}${vseg("sym","Symboles")}</div>`;
+  const table = vtoggle + `<div class="glass" style="padding:8px 0;margin-bottom:12px;overflow-x:auto;"><table style="border-collapse:collapse;width:100%;text-align:center;"><tr><th style="text-align:left;padding:6px 8px;font-size:10px;color:var(--muted);position:sticky;left:0;background:#fff;">Membre</th>${th}<th style="font-size:10px;color:var(--muted);padding:0 6px;">Payé</th><th style="font-size:10px;color:var(--muted);padding:0 6px;">Retard</th></tr>${body}${totalRow}</table></div>
+    <p style="font-size:11px;color:var(--muted2);margin:-4px 0 12px;">${amt ? "Montants versés par mois, en FCFA. <span style=\"color:#9A6A00;\">Orange</span> : versement partiel · <span style=\"color:#C23B2E;\">rouge</span> : impayé · · : hors cotisation ou à venir." : "✓ payé · ◐ partiel · ✕ impayé · · hors cotisation ou à venir."} <b>Touche une case pour enregistrer ou corriger un versement</b>, même pour un mois passé. « Retard » = ce qui reste dû jusqu'à ce mois.</p>`;
+  const mchart = (() => { const mx = Math.max(1, ...foot); return `<div class="glass" style="padding:14px;margin-bottom:12px;"><div class="font-display" style="font-size:14px;margin-bottom:10px;">Collecté par mois</div><div style="display:flex;align-items:flex-end;gap:4px;height:110px;border-bottom:1px solid var(--border);">${foot.map(v=>`<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;"><span style="font-size:9px;color:var(--muted);margin-bottom:2px;">${v?Math.round(v/1000)+"k":""}</span><div style="width:100%;max-width:22px;height:${v?Math.max(4,Math.round(v/mx*80)):0}px;background:linear-gradient(180deg,var(--gold),var(--gold2));border-radius:5px 5px 0 0;"></div></div>`).join("")}</div><div style="display:flex;gap:4px;margin-top:5px;">${MUS_MONTHS.map(m=>`<span style="flex:1;text-align:center;font-size:10px;color:var(--muted2);">${m.slice(0,1)}</span>`).join("")}</div></div>`; })();
+  const exp = `<div style="display:flex;gap:8px;margin-bottom:12px;"><button class="glass" style="flex:1;padding:12px;font-size:13px;font-weight:700;border:none;" onclick="musExportYear()">📊 Excel</button><button class="glass" style="flex:1;padding:12px;font-size:13px;font-weight:700;border:none;" onclick="musExportYearPDF()">📄 PDF / Imprimer</button></div>`;
+  return nav + cards + (data.length ? table + mchart + exp : `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans la rubrique du groupe musical.</div>`);
+}
+function musExportYear(){
+  const yr = musYear(), data = musYearData();
+  if(!data.length){ alert("Aucun membre dans la rubrique du groupe musical."); return; }
+  const head = ["Membre"].concat(MUS_MONTHS, ["Total payé","Dû à ce jour","Reste à payer"]);
+  const rows = [head];
+  data.forEach(r=>rows.push([String(r.m.name||"").trim()].concat(r.cells.map(c=>c.st.paid), [r.paid, r.due, r.late])));
+  const tot = ["Total"]; for(let i=0;i<12;i++) tot.push(data.reduce((t,r)=>t+r.cells[i].st.paid,0));
+  tot.push(data.reduce((t,r)=>t+r.paid,0), data.reduce((t,r)=>t+r.due,0), data.reduce((t,r)=>t+r.late,0)); rows.push(tot);
+  const det = [["Date","Membre","Mois concerné","Montant (FCFA)","Note","Enregistré par"]];
+  state.musData.payments.filter(p=>String(p.month).startsWith(yr+"-")).slice().sort((a,b)=>String(a.paid_on).localeCompare(String(b.paid_on)))
+    .forEach(p=>det.push([fmtDateFr(String(p.paid_on).slice(0,10)), musMemberName(p.member_id), ymLabel(p.month), +p.amount, p.note||"", p.created_by||""]));
+  downloadBlob(buildXlsx([{ name:"Cotisations " + yr, rows }, { name:"Paiements", rows:det }]), "musical-cotisations-" + yr + ".xlsx");
+}
+// ----- Peines et joies -----
+const MUS_KINDS = { peine:{ icon:"🕊️", label:"Peine", color:"#6B6485" }, joie:{ icon:"🎉", label:"Joie", color:"#0F7B4D" } };
+function musCaseTotals(cid){
+  const pays = state.musData.casePay.filter(p=>String(p.case_id)===String(cid));
+  const byMember = new Map();
+  pays.forEach(p=>byMember.set(String(p.member_id), (byMember.get(String(p.member_id))||0) + (+p.amount||0)));
+  return { total: pays.reduce((t,p)=>t+(+p.amount||0),0), byMember, count: byMember.size };
+}
+// ----- Annuler un « Payé » coché par erreur -----
+async function musUndoPay(mid, ym){
+  const list = state.musData.payments.filter(p=>String(p.member_id)===String(mid) && p.month===ym)
+    .sort((a,b)=>String(b.created_at||b.paid_on).localeCompare(String(a.created_at||a.paid_on)));
+  if(!list.length) return;
+  const p = list[0];
+  if(!confirm("Annuler le versement de " + money(p.amount) + " de " + musMemberName(mid) + " pour " + ymLabel(ym) + " ?\nLe membre repassera en impayé" + (list.length>1 ? " (il reste " + (list.length-1) + " autre(s) versement(s))" : "") + ".")) return;
+  await musRun(()=>sb(`mus_payments?id=eq.${p.id}`, { method:"DELETE" }));
+}
+async function musUndoCpay(cid, mid){
+  const list = state.musData.casePay.filter(p=>String(p.case_id)===String(cid) && String(p.member_id)===String(mid))
+    .sort((a,b)=>String(b.created_at||b.paid_on).localeCompare(String(a.created_at||a.paid_on)));
+  if(!list.length) return;
+  const p = list[0];
+  if(!confirm("Annuler la participation de " + money(p.amount) + " de " + musMemberName(mid) + " ?\nLe membre repassera en « pas encore participé ».")) return;
+  await musRun(()=>sb(`mus_case_pay?id=eq.${p.id}`, { method:"DELETE" }));
+}
+function openMusCase(id){
+  const c = id ? state.musData.cases.find(x=>String(x.id)===String(id)) : null;
+  state.mus.modal = "case"; state.mus.err = "";
+  state.mus.form = c ? { id:c.id, kind:c.kind, title:c.title||"", date:String(c.case_date||"").slice(0,10), benef:c.beneficiary_id||"", expected:c.expected||"", note:c.note||"" }
+                     : { id:null, kind:"peine", title:"", date:exportDate(), benef:"", expected:"", note:"" };
+  render();
+}
+async function saveMusCase(){
+  const f = state.mus.form;
+  const kind = document.getElementById("hc-kind").value, title = document.getElementById("hc-title").value.trim();
+  const date = document.getElementById("hc-date").value, benef = document.getElementById("hc-benef").value;
+  const expected = +document.getElementById("hc-exp").value || null, note = document.getElementById("hc-note").value.trim();
+  if(!title || !date){ state.mus.err = "Indique un titre et une date."; render(); return; }
+  const body = { kind, title, case_date:date, beneficiary_id: benef || null, expected, note };
+  await musRun(async()=>{
+    if(f.id) await sb(`mus_cases?id=eq.${f.id}`, { method:"PATCH", body: JSON.stringify(body) });
+    else await sb("mus_cases", { method:"POST", body: JSON.stringify([{ ...body, created_by: state.session.name }]) });
+  });
+}
+function openMusCaseDetail(id){ state.mus.caseId = id; state.mus.confirm = null; render(); window.scrollTo(0,0); }
+async function deleteMusCase(id){
+  if(state.mus.confirm !== id){ state.mus.confirm = id; render(); return; }
+  await musRun(async()=>{ await sb(`mus_case_pay?case_id=eq.${id}`, { method:"DELETE" }); await sb(`mus_cases?id=eq.${id}`, { method:"DELETE" }); state.mus.caseId = null; });
+}
+function openMusCpay(cid, mid){
+  const c = state.musData.cases.find(x=>String(x.id)===String(cid));
+  state.mus.modal = "cpay"; state.mus.err = "";
+  state.mus.form = { caseId:String(cid), mid:String(mid), amount: (c && c.expected) ? c.expected : "", date: exportDate(), note:"", editId:null };
+  render();
+}
+function editMusCpay(id){
+  const p = state.musData.casePay.find(x=>String(x.id)===String(id)); if(!p) return;
+  state.mus.form = { caseId:String(p.case_id), mid:String(p.member_id), amount:p.amount, date:String(p.paid_on||"").slice(0,10), note:p.note||"", editId:p.id };
+  render();
+}
+async function saveMusCpay(){
+  const f = state.mus.form;
+  const amount = +document.getElementById("hq-amount").value, date = document.getElementById("hq-date").value || exportDate(), note = document.getElementById("hq-note").value.trim();
+  if(!(amount > 0)){ state.mus.err = "Indique un montant supérieur à 0."; render(); return; }
+  await musRun(async()=>{
+    if(f.editId) await sb(`mus_case_pay?id=eq.${f.editId}`, { method:"PATCH", body: JSON.stringify({ amount, paid_on:date, note }) });
+    else await sb("mus_case_pay", { method:"POST", body: JSON.stringify([{ case_id:f.caseId, member_id:f.mid, amount, paid_on:date, note, created_by: state.session.name }]) });
+  });
+}
+async function delMusCpay(id){ if(!confirm("Supprimer cette participation ?")) return; const keep = state.mus.form; await musRun(()=>sb(`mus_case_pay?id=eq.${id}`, { method:"DELETE" })); state.mus.modal = "cpay"; state.mus.form = keep; render(); }
+async function musQuickCpay(cid, mid){
+  const c = state.musData.cases.find(x=>String(x.id)===String(cid));
+  if(!c || !(+c.expected > 0)){ openMusCpay(cid, mid); return; }
+  await musRun(()=>sb("mus_case_pay", { method:"POST", body: JSON.stringify([{ case_id:String(cid), member_id:String(mid), amount:+c.expected, paid_on:exportDate(), note:"", created_by: state.session.name }]) }));
+}
+function musRemindCase(cid){
+  const c = state.musData.cases.find(x=>String(x.id)===String(cid)); if(!c) return;
+  const t = musCaseTotals(cid);
+  const list = musMembers().filter(m=>!t.byMember.has(String(m.id)) && String(m.id)!==String(c.beneficiary_id) && waNumber(m.contact));
+  if(!list.length){ alert("Tout le monde a participé, ou aucun numéro valide."); return; }
+  state.waList = list; state.waLabel = "Participation : " + c.title; state.waGreet = ""; state.waSent = {};
+  state.waText = "Bonjour {nom}, le groupe musical organise une participation pour " + (c.kind==="peine" ? "la peine" : "la joie") + " suivante : " + c.title + " (" + fmtDateFr(String(c.case_date).slice(0,10)) + ")." + (+c.expected > 0 ? " Montant suggéré : " + money(c.expected) + "." : "") + " Merci pour votre soutien. Que Dieu vous bénisse !";
+  state.panel = "whatsapp"; render();
+}
+function musCasesOfYear(){ const yr = musYear(); return state.musData.cases.filter(c=>String(c.case_date||"").startsWith(yr+"-")); }
+function renderMusCaseDetail(){
+  const c = state.musData.cases.find(x=>String(x.id)===String(state.mus.caseId));
+  if(!c) return `<button onclick="setMusTab('pj')" style="background:none;border:none;color:var(--muted);font-size:13px;padding:0;">← Peines et joies</button>`;
+  const k = MUS_KINDS[c.kind] || MUS_KINDS.peine, t = musCaseTotals(c.id), ms = musMembers();
+  const eligible = ms.filter(m=>String(m.id)!==String(c.beneficiary_id));
+  const stat = (l,v,e) => `<div class="glass" style="flex:1;padding:10px 12px;min-width:0;"><div style="font-size:11px;color:var(--muted);">${l}</div><div class="font-display" style="font-size:16px;margin-top:2px;">${v}</div>${e?`<div style="font-size:11px;color:var(--muted2);margin-top:2px;">${e}</div>`:""}</div>`;
+  const partic = eligible.filter(m=>t.byMember.has(String(m.id))).length;
+  const rows = eligible.map(m=>{
+    const given = t.byMember.get(String(m.id)) || 0;
+    return `<div class="glass" style="padding:10px 12px;margin-bottom:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div onclick="openMusCpay('${c.id}','${m.id}')" style="flex:1 1 130px;min-width:0;cursor:pointer;"><div style="font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.name)}</div><div style="font-size:11px;color:${given?"#0F7B4D":"var(--muted2)"};margin-top:2px;">${given ? "A participé : " + money(given) : "Pas encore participé"}</div></div>
+      ${given ? `<button onclick="musUndoCpay('${c.id}','${m.id}')" style="background:var(--inputbg);color:var(--coral);border:none;border-radius:10px;padding:8px 10px;font-size:12px;font-weight:700;">↩ Annuler</button>` : `<button onclick="musQuickCpay('${c.id}','${m.id}')" style="background:var(--teal);color:#0D2B28;border:none;border-radius:10px;padding:8px 10px;font-size:12px;font-weight:700;">✓ ${+c.expected>0 ? "Payé" : "Ajouter"}</button>`}
+      <button onclick="openMusCpay('${c.id}','${m.id}')" style="background:var(--inputbg);border:none;border-radius:10px;padding:8px 11px;font-size:14px;font-weight:700;">＋</button>
+    </div>`;
+  }).join("");
+  const confirming = state.mus.confirm === c.id;
+  return `<button onclick="setMusTab('pj')" style="background:none;border:none;color:var(--muted);font-size:13px;margin-bottom:12px;padding:0;">← Peines et joies</button>
+    <div class="glass" style="padding:14px;margin-bottom:12px;border-left:4px solid ${k.color};">
+      <div style="font-size:12px;font-weight:700;color:var(--muted);">${k.icon} ${k.label}</div>
+      <div class="font-display" style="font-size:17px;margin-top:2px;">${esc(c.title)}</div>
+      <div style="font-size:12px;color:var(--muted);margin-top:4px;">📅 ${esc(fmtDateFr(String(c.case_date).slice(0,10)))}${c.beneficiary_id ? " · Concerné : <b>" + esc(musMemberName(c.beneficiary_id)) + "</b>" : ""}</div>
+      ${+c.expected>0 ? `<div style="font-size:12px;color:var(--muted);margin-top:2px;">Montant suggéré par membre : ${money(c.expected)}</div>` : ""}
+      ${c.note ? `<div style="font-size:12px;color:var(--muted);margin-top:6px;white-space:pre-wrap;">${esc(c.note)}</div>` : ""}
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;"><button onclick="openMusCase('${c.id}')" style="background:var(--inputbg);border:none;border-radius:10px;padding:8px 14px;font-size:12px;font-weight:700;color:var(--teal);">✏ Modifier</button>${confirming ? `<button onclick="deleteMusCase('${c.id}')" style="background:var(--coral);border:none;border-radius:10px;padding:8px 14px;font-size:12px;font-weight:700;color:#fff;">Confirmer la suppression</button>` : `<button onclick="deleteMusCase('${c.id}')" style="background:var(--inputbg);border:none;border-radius:10px;padding:8px 14px;font-size:12px;font-weight:700;color:var(--coral);">🗑 Supprimer</button>`}</div>
+    </div>
+    <div style="display:flex;gap:8px;margin-bottom:12px;">${stat("Total collecté", money(t.total))}${stat("Participants", partic + " / " + eligible.length, eligible.length ? Math.round(partic/eligible.length*100) + " %" : "")}</div>
+    ${partic < eligible.length ? `<button class="btn-teal" style="width:100%;margin-bottom:12px;" onclick="musRemindCase('${c.id}')">💬 Relancer ceux qui n'ont pas participé</button>` : ""}
+    ${rows || `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans la rubrique du groupe musical.</div>`}`;
+}
+function renderMusPJ(){
+  if(state.mus.caseId) return renderMusCaseDetail();
+  const yr = musYear(), cases = musCasesOfYear().slice().sort((a,b)=>String(b.case_date).localeCompare(String(a.case_date)));
+  const nav = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;"><button class="glass" onclick="musYearShift(-1)" style="width:44px;height:44px;border:none;font-size:20px;">‹</button><div class="font-display" style="flex:1;text-align:center;font-size:18px;">${yr}</div><button class="glass" onclick="musYearShift(1)" style="width:44px;height:44px;border:none;font-size:20px;">›</button></div>`;
+  const add = `<button class="btn-teal" style="width:100%;margin-bottom:12px;" onclick="openMusCase()">+ Nouveau cas (peine ou joie)</button>`;
+  const seg = (v,l)=>`<button onclick="setMusMode('${v}')" style="flex:1;border:none;border-radius:12px;padding:9px;font-size:12px;font-weight:700;${state.mus.pjMode===v?"background:#fff;color:#16112A;box-shadow:0 2px 8px rgba(43,30,90,0.12);":"background:transparent;color:var(--muted);"}">${l}</button>`;
+  const toggle = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:12px;">${seg("cas","Par cas")}${seg("mem","Par membre")}${seg("tab","Tableau")}</div>`;
+  const totals = cases.map(c=>({ c, t: musCaseTotals(c.id) }));
+  const sum = totals.reduce((t,x)=>t+x.t.total,0), sumP = totals.filter(x=>x.c.kind==="peine").reduce((t,x)=>t+x.t.total,0), sumJ = totals.filter(x=>x.c.kind==="joie").reduce((t,x)=>t+x.t.total,0);
+  const stat = (l,v,e) => `<div class="glass" style="flex:1;padding:10px 12px;min-width:0;"><div style="font-size:11px;color:var(--muted);">${l}</div><div class="font-display" style="font-size:15px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${v}</div>${e?`<div style="font-size:11px;color:var(--muted2);margin-top:2px;">${e}</div>`:""}</div>`;
+  const cards = `<div style="display:flex;gap:8px;margin-bottom:12px;">${stat("Cas", String(cases.length), cases.filter(c=>c.kind==="peine").length + " peines · " + cases.filter(c=>c.kind==="joie").length + " joies")}${stat("Total collecté", money(sum), sum ? "Peines " + Math.round(sumP/sum*100) + " % · Joies " + Math.round(sumJ/sum*100) + " %" : "")}</div>`;
+  const exp = `<div style="display:flex;gap:8px;margin-bottom:12px;"><button class="glass" style="flex:1;padding:12px;font-size:13px;font-weight:700;border:none;" onclick="musExportCases()">📊 Excel</button><button class="glass" style="flex:1;padding:12px;font-size:13px;font-weight:700;border:none;" onclick="musExportCasesPDF()">📄 PDF / Imprimer</button></div>`;
+  let body;
+  if(state.mus.pjMode === "tab"){
+    body = musPjMatrixHtml();
+  } else if(state.mus.pjMode === "mem"){
+    const ms = musMembers();
+    const rows = ms.map(m=>{
+      let n = 0, tot = 0, eligibleCases = 0;
+      totals.forEach(({c,t})=>{ if(String(c.beneficiary_id)===String(m.id)) return; eligibleCases++; if(t.byMember.has(String(m.id))){ n++; tot += t.byMember.get(String(m.id)); } });
+      return { m, n, tot, eligibleCases };
+    });
+    body = `<div class="glass" style="overflow:hidden;"><div style="display:flex;gap:8px;padding:10px 14px 4px;font-size:11px;color:var(--muted2);"><span style="flex:1;">Membre</span><span style="min-width:50px;text-align:right;">Cas</span><span style="min-width:78px;text-align:right;">Versé</span></div>${rows.map(r=>`<div class="ledger-row" style="display:flex;align-items:center;gap:8px;padding:9px 14px;"><span style="flex:1;font-size:13px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.m.name)}</span><span style="min-width:50px;text-align:right;font-size:12px;color:${r.eligibleCases && r.n===r.eligibleCases ? "#0F7B4D" : "var(--muted)"};">${r.n}/${r.eligibleCases}</span><span style="min-width:78px;text-align:right;font-size:12px;font-weight:700;">${nf0h(r.tot)}</span></div>`).join("") || `<p style="padding:14px;font-size:13px;color:var(--muted);margin:0;">Aucun membre dans la rubrique du groupe musical.</p>`}</div><p style="font-size:11px;color:var(--muted2);margin:8px 0 0;">« Cas » = nombre de cas auxquels le membre a participé sur le total des cas de l'année (le concerné n'est pas compté). Montants en FCFA.</p>`;
+  } else {
+    body = totals.length ? totals.map(({c,t})=>{
+      const k = MUS_KINDS[c.kind] || MUS_KINDS.peine;
+      return `<div onclick="openMusCaseDetail('${c.id}')" class="glass" style="padding:12px 14px;margin-bottom:8px;border-left:4px solid ${k.color};cursor:pointer;display:flex;align-items:center;gap:10px;"><div style="flex:1;min-width:0;"><div style="font-size:11px;font-weight:700;color:var(--muted);">${k.icon} ${k.label} · ${esc(fmtDateFr(String(c.case_date).slice(0,10)))}</div><div style="font-size:14px;font-weight:700;margin-top:2px;">${esc(c.title)}</div>${c.beneficiary_id ? `<div style="font-size:11px;color:var(--muted2);margin-top:2px;">Concerné : ${esc(musMemberName(c.beneficiary_id))}</div>` : ""}</div><div style="text-align:right;"><div style="font-size:13px;font-weight:700;">${money(t.total)}</div><div style="font-size:11px;color:var(--muted2);">${t.count} participant${t.count>1?"s":""}</div></div><button onclick="event.stopPropagation();openMusCase('${c.id}')" style="background:var(--inputbg);border:none;border-radius:10px;padding:8px 10px;font-size:12px;font-weight:700;color:var(--teal);">✏ Modifier</button></div>`;
+    }).join("") : `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun cas en ${yr}. Ajoute une peine (décès, maladie…) ou une joie (mariage, naissance…).</div>`;
+  }
+  return nav + add + cards + toggle + body + (cases.length ? "<div style=\"height:12px;\"></div>" + exp : "");
+}
+// ----- Tableaux des peines et joies + exports PDF -----
+function musPjMatrixData(){
+  const cases = musCasesOfYear().slice().sort((a,b)=>String(a.case_date).localeCompare(String(b.case_date)));
+  const tots = cases.map(c=>musCaseTotals(c.id));
+  const rows = musMembers().map(m=>{
+    let total = 0, n = 0, el = 0;
+    const cells = cases.map((c,i)=>{
+      const benef = String(c.beneficiary_id) === String(m.id), given = tots[i].byMember.get(String(m.id)) || 0;
+      if(!benef){ el++; if(given > 0){ n++; total += given; } }
+      return { c, benef, given };
+    });
+    return { m, cells, total, n, el };
+  });
+  return { cases, tots, rows };
+}
+function musPjMatrixHtml(){
+  const { cases, tots, rows } = musPjMatrixData();
+  if(!cases.length) return `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun cas en ${musYear()}. Ajoute une peine ou une joie pour remplir le tableau.</div>`;
+  if(!rows.length) return `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans la rubrique du groupe musical.</div>`;
+  const th = cases.map(c=>{
+    const k = MUS_KINDS[c.kind] || MUS_KINDS.peine, t = String(c.title||"");
+    return `<th onclick="openMusCaseDetail('${c.id}')" title="${esc(t)}" style="cursor:pointer;min-width:74px;max-width:84px;padding:6px 4px;font-size:9px;line-height:1.2;color:var(--muted);font-weight:700;border-bottom:3px solid ${k.color};vertical-align:bottom;"><div style="font-size:14px;">${k.icon}</div>${esc(bShort(String(c.case_date).slice(0,10)))}<div style="font-weight:400;overflow:hidden;max-height:36px;">${esc(t.length>26 ? t.slice(0,25)+"…" : t)}</div></th>`;
+  }).join("");
+  const body = rows.map(r=>`<tr><td style="text-align:left;padding:7px 8px;font-size:12px;font-weight:600;white-space:nowrap;max-width:130px;overflow:hidden;text-overflow:ellipsis;position:sticky;left:0;background:#fff;">${esc(r.m.name)}</td>${r.cells.map(x=>{
+    const tap = `onclick="openMusCpay('${x.c.id}','${r.m.id}')" style="cursor:pointer;padding:7px 3px;`;
+    if(x.benef) return `<td ${tap}font-size:10px;font-style:italic;color:var(--muted2);">Concerné</td>`;
+    if(x.given > 0) return `<td ${tap}font-size:11px;font-weight:700;color:#0F7B4D;white-space:nowrap;">${nf0h(x.given)}</td>`;
+    return `<td ${tap}font-size:11px;color:var(--muted2);">—</td>`;
+  }).join("")}<td style="font-size:11px;font-weight:700;padding:0 6px;white-space:nowrap;">${nf0h(r.total)}</td><td style="font-size:11px;padding:0 6px;white-space:nowrap;color:${r.el && r.n===r.el ? "#0F7B4D" : "var(--muted)"};">${r.n}/${r.el}</td></tr>`).join("");
+  const grand = tots.reduce((t,x)=>t+x.total,0);
+  const foot = `<tr style="border-top:2px solid var(--border);"><td style="text-align:left;padding:8px;font-size:12px;font-weight:700;position:sticky;left:0;background:#fff;">Total collecté</td>${tots.map(t=>`<td style="font-size:11px;font-weight:700;padding:8px 3px;white-space:nowrap;">${t.total ? nf0h(t.total) : "—"}</td>`).join("")}<td style="font-size:11px;font-weight:700;padding:0 6px;white-space:nowrap;">${nf0h(grand)}</td><td></td></tr>`;
+  return `<div class="glass" style="padding:8px 0;overflow-x:auto;"><table style="border-collapse:collapse;width:100%;text-align:center;"><tr><th style="text-align:left;padding:6px 8px;font-size:10px;color:var(--muted);position:sticky;left:0;background:#fff;vertical-align:bottom;">Membre</th>${th}<th style="font-size:10px;color:var(--muted);padding:0 6px;vertical-align:bottom;">Total versé</th><th style="font-size:10px;color:var(--muted);padding:0 6px;vertical-align:bottom;">Cas</th></tr>${body}${foot}</table></div><p style="font-size:11px;color:var(--muted2);margin:8px 0 0;">Montants versés par chaque membre pour chaque cas, en FCFA. 🕊️ peine · 🎉 joie. <b>Touche une case pour saisir ou corriger une participation</b>, ou une colonne pour ouvrir le cas. « Cas » = cas auxquels le membre a participé (le concerné n'est pas compté).</p>`;
+}
+const MUS_PRINT_CSS = '@page{size:A4 landscape;margin:10mm}body{font-family:Arial,Helvetica,sans-serif;color:#1d1633;margin:16px}h1{font-size:18px;margin:0 0 2px}h2{font-size:14px;margin:18px 0 6px}.sub{font-size:12px;color:#555;margin:0 0 12px}table{border-collapse:collapse;width:100%;font-size:10px;margin-bottom:8px}th{background:#F2B705;color:#16112A;padding:5px 4px;border:1px solid #d9a800}td{padding:4px 5px;border:1px solid #ddd;text-align:center;white-space:nowrap}td.l{text-align:left}td.w{white-space:normal;text-align:left}tr.t td{font-weight:bold;background:#f2ecd6}.ok{color:#0F7B4D;font-weight:bold}.part{color:#9A6A00;font-weight:bold;background:#FFF6DF}.ko{color:#C23B2E;font-weight:bold;background:#FFF1EF}.mut{color:#888}.bar{margin-bottom:12px}button{background:#F2B705;border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-weight:bold}.kpi{display:flex;gap:10px;margin:0 0 12px}.kpi div{border:1px solid #e3dcc2;border-radius:8px;padding:6px 12px;font-size:11px;background:#faf7ee}.kpi b{display:block;font-size:14px}@media print{.bar{display:none}body{margin:0}}';
+function musOpenPrint(title, sub, bodyHtml){
+  const w = window.open("", "_blank");
+  if(!w){ alert("Le navigateur a bloqué l'ouverture. Autorise les fenêtres pop-up pour ce site, puis réessaie."); return; }
+  w.document.write(`<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${MUS_PRINT_CSS}</style></head><body><div class="bar"><button onclick="window.print()">🖨 Imprimer / Enregistrer en PDF</button></div><h1>Temple des Vainqueurs — San Pédro</h1><p class="sub">${esc(sub)}</p>${bodyHtml}</body></html>`);
+  w.document.close(); setTimeout(()=>{ try{ w.focus(); w.print(); }catch(e){} }, 600);
+}
+function musExportYearPDF(){
+  const yr = musYear(), data = musYearData();
+  if(!data.length){ alert("Aucun membre dans la rubrique du groupe musical."); return; }
+  const totPaid = data.reduce((t,r)=>t+r.paid,0), totDue = data.reduce((t,r)=>t+r.due,0), totLate = data.reduce((t,r)=>t+r.late,0);
+  const rate = totDue ? Math.round(Math.min(totPaid,totDue)/totDue*100) : 0;
+  const cell = c => { const st = c.st; if(st.k==="none") return `<td class="mut">·</td>`; if(st.k==="paid") return `<td class="ok">${nf0h(st.paid)}</td>`; if(st.k==="partial") return `<td class="part">${nf0h(st.paid)}</td>`; if(st.k==="unpaid") return `<td class="ko">0</td>`; return `<td class="mut">${st.paid ? nf0h(st.paid) : "·"}</td>`; };
+  const rows = data.map(r=>`<tr><td class="l">${esc(r.m.name)}</td>${r.cells.map(cell).join("")}<td><b>${nf0h(r.paid)}</b></td><td>${nf0h(r.due)}</td><td class="${r.late>0?"ko":"mut"}">${r.late>0?nf0h(r.late):"—"}</td></tr>`).join("");
+  const colTot = []; for(let i=0;i<12;i++) colTot.push(data.reduce((t,r)=>t+r.cells[i].st.paid,0));
+  const html = `<div class="kpi"><div>Collecté<b>${money(totPaid)}</b></div><div>Attendu à ce jour<b>${money(totDue)}</b></div><div>Impayés cumulés<b>${money(totLate)}</b></div><div>Recouvrement<b>${rate} %</b></div></div>
+    <table><tr><th>Membre</th>${MUS_MONTHS.map(m=>`<th>${m}</th>`).join("")}<th>Total payé</th><th>Dû à ce jour</th><th>Reste</th></tr>${rows}<tr class="t"><td class="l">Total</td>${colTot.map(v=>`<td>${v?nf0h(v):"·"}</td>`).join("")}<td>${nf0h(totPaid)}</td><td>${nf0h(totDue)}</td><td>${totLate?nf0h(totLate):"—"}</td></tr></table>
+    <p class="mut" style="font-size:10px;">Montants en FCFA · vert : payé · orange : partiel · rouge : impayé · · : hors cotisation ou à venir.</p>`;
+  musOpenPrint("Cotisations groupe musical " + yr, "Cotisations mensuelles du groupe musical · année " + yr + " · édité le " + fmtDateFr(exportDate()), html);
+}
+function musExportCasesPDF(){
+  const yr = musYear(), { cases, tots, rows } = musPjMatrixData();
+  if(!cases.length){ alert("Aucun cas à exporter pour " + yr + "."); return; }
+  const grand = tots.reduce((t,x)=>t+x.total,0);
+  const head = cases.map(c=>`<th>${(MUS_KINDS[c.kind]||MUS_KINDS.peine).icon}<br>${esc(bShort(String(c.case_date).slice(0,10)))}<br><span style="font-weight:normal;font-size:8px;">${esc(String(c.title||"").slice(0,28))}</span></th>`).join("");
+  const body = rows.map(r=>`<tr><td class="l">${esc(r.m.name)}</td>${r.cells.map(x=>x.benef ? `<td class="mut"><i>Concerné</i></td>` : x.given>0 ? `<td class="ok">${nf0h(x.given)}</td>` : `<td class="mut">—</td>`).join("")}<td><b>${nf0h(r.total)}</b></td><td>${r.n}/${r.el}</td></tr>`).join("");
+  const list = cases.map((c,i)=>{ const k = MUS_KINDS[c.kind]||MUS_KINDS.peine, el = rows.filter(r=>String(c.beneficiary_id)!==String(r.m.id)).length, part = rows.filter(r=>String(c.beneficiary_id)!==String(r.m.id) && r.cells[i].given>0).length; return `<tr><td>${esc(bShort(String(c.case_date).slice(0,10)))}</td><td>${k.icon} ${k.label}</td><td class="w">${esc(c.title)}</td><td class="w">${c.beneficiary_id ? esc(musMemberName(c.beneficiary_id)) : ""}</td><td><b>${nf0h(tots[i].total)}</b></td><td>${part}/${el}${el ? " (" + Math.round(part/el*100) + " %)" : ""}</td></tr>`; }).join("");
+  const html = `<div class="kpi"><div>Cas en ${yr}<b>${cases.length}</b></div><div>Total collecté<b>${money(grand)}</b></div><div>Peines<b>${cases.filter(c=>c.kind==="peine").length}</b></div><div>Joies<b>${cases.filter(c=>c.kind==="joie").length}</b></div></div>
+    <h2>Participation de chaque membre</h2><table><tr><th>Membre</th>${head}<th>Total versé</th><th>Cas</th></tr>${body}<tr class="t"><td class="l">Total collecté</td>${tots.map(t=>`<td>${t.total?nf0h(t.total):"—"}</td>`).join("")}<td>${nf0h(grand)}</td><td></td></tr></table>
+    <h2>Liste des cas</h2><table><tr><th>Date</th><th>Type</th><th>Titre</th><th>Concerné</th><th>Collecté</th><th>Participation</th></tr>${list}</table>
+    <p class="mut" style="font-size:10px;">Montants en FCFA · le membre concerné n'est pas compté dans la participation.</p>`;
+  musOpenPrint("Peines et joies groupe musical " + yr, "Peines et joies du groupe musical · année " + yr + " · édité le " + fmtDateFr(exportDate()), html);
+}
+function musExportCases(){
+  const yr = musYear(), cases = musCasesOfYear().slice().sort((a,b)=>String(a.case_date).localeCompare(String(b.case_date)));
+  if(!cases.length){ alert("Aucun cas à exporter pour " + yr + "."); return; }
+  const ms = musMembers();
+  const lines = [["Date","Type","Titre","Concerné","Total collecté (FCFA)","Participants","Membres concernés","% de participation"]];
+  const detail = [["Date","Cas","Membre","Montant (FCFA)","Date de versement","Note"]];
+  const perMember = new Map(ms.map(m=>[String(m.id), { name:String(m.name||"").trim(), n:0, tot:0, el:0 }]));
+  cases.forEach(c=>{
+    const t = musCaseTotals(c.id), el = ms.filter(m=>String(m.id)!==String(c.beneficiary_id));
+    const partic = el.filter(m=>t.byMember.has(String(m.id))).length;
+    lines.push([fmtDateFr(String(c.case_date).slice(0,10)), (MUS_KINDS[c.kind]||MUS_KINDS.peine).label, c.title||"", c.beneficiary_id ? musMemberName(c.beneficiary_id) : "", t.total, partic, el.length, el.length ? Math.round(partic/el.length*100) + " %" : ""]);
+    el.forEach(m=>{ const pm = perMember.get(String(m.id)); pm.el++; if(t.byMember.has(String(m.id))){ pm.n++; pm.tot += t.byMember.get(String(m.id)); } });
+    state.musData.casePay.filter(p=>String(p.case_id)===String(c.id)).forEach(p=>detail.push([fmtDateFr(String(c.case_date).slice(0,10)), c.title||"", musMemberName(p.member_id), +p.amount, fmtDateFr(String(p.paid_on).slice(0,10)), p.note||""]));
+  });
+  const mem = [["Membre","Cas auxquels il a participé","Cas de l'année","Total versé (FCFA)","% de participation"]];
+  Array.from(perMember.values()).forEach(x=>mem.push([x.name, x.n, x.el, x.tot, x.el ? Math.round(x.n/x.el*100) + " %" : ""]));
+  downloadBlob(buildXlsx([{ name:"Cas " + yr, rows:lines }, { name:"Par membre", rows:mem }, { name:"Détail", rows:detail }]), "musical-peines-et-joies-" + yr + ".xlsx");
+}
+// ----- Réglages -----
+async function saveMusConfig(){
+  const montant = document.getElementById("hs-montant").value.trim(), debut = document.getElementById("hs-debut").value;
+  const rows = [{ key:"montant", value: String(Math.max(0, +montant || 0)) }];
+  if(debut) rows.push({ key:"debut", value: debut });
+  await musRun(()=>sb("mus_config?on_conflict=key", { method:"POST", prefer:"resolution=merge-duplicates,return=minimal", body: JSON.stringify(rows) }));
+}
+async function saveMusAmount(mid, val){
+  const v = String(val).trim();
+  await musRun(async()=>{
+    if(v === "") await sb(`mus_amounts?member_id=eq.${encodeURIComponent(String(mid))}`, { method:"DELETE" });
+    else await sb("mus_amounts?on_conflict=member_id", { method:"POST", prefer:"resolution=merge-duplicates,return=minimal", body: JSON.stringify([{ member_id:String(mid), amount: Math.max(0, +v || 0) }]) });
+  });
+}
+function renderMusConfig(){
+  const ms = musMembers();
+  return `<div class="glass" style="padding:14px;margin-bottom:12px;">
+      <div class="font-display" style="font-size:14px;margin-bottom:10px;">Cotisation mensuelle</div>
+      <label class="label">Montant par membre (FCFA)</label><input id="hs-montant" type="number" min="0" inputmode="numeric" value="${musDefaultAmount() || ""}" placeholder="Ex. : 1000" />
+      <label class="label" style="margin-top:10px;display:block;">Cotisations dues à partir de</label><input id="hs-debut" type="month" value="${esc(musStart())}" />
+      <p style="font-size:11px;color:var(--muted2);margin:8px 0 12px;">Les mois avant cette date ne comptent pas comme impayés.</p>
+      <button class="btn-teal" style="width:100%;" onclick="saveMusConfig()">Enregistrer</button>
+    </div>
+    <div class="glass" style="padding:14px;">
+      <div class="font-display" style="font-size:14px;margin-bottom:4px;">Montant par membre (facultatif)</div>
+      <p style="font-size:11px;color:var(--muted2);margin:0 0 10px;">Laisse vide pour appliquer le montant général. Mets <b>0</b> pour dispenser un membre de la cotisation.</p>
+      ${ms.map(m=>`<div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;"><span style="flex:1;font-size:13px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.name)}</span><input type="number" min="0" inputmode="numeric" value="${state.musData.amounts[String(m.id)] !== undefined ? state.musData.amounts[String(m.id)] : ""}" placeholder="${musDefaultAmount() || "—"}" onchange="saveMusAmount('${m.id}', this.value)" style="width:110px;text-align:right;" /></div>`).join("") || `<p style="font-size:13px;color:var(--muted);margin:0;">Aucun membre dans la rubrique du groupe musical.</p>`}
+    </div>`;
+}
+// ----- Fenêtres (paiement, cas, participation) -----
+function renderMusModal(){
+  const h = state.mus, f = h.form;
+  if(!f) return "";
+  const err = h.err ? `<p style="color:var(--coral);font-size:13px;margin:0 0 10px;">${esc(h.err)}</p>` : "";
+  const wrap = (title, inner, save) => `<div class="modal-overlay"><div class="modal-panel glass-strong"><div class="modal-body"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;"><h2 class="font-display" style="font-size:18px;margin:0;">${title}</h2><button onclick="musCloseModal()" style="background:none;border:none;color:var(--muted);font-size:18px;">✕</button></div>${err}${inner}</div><div class="modal-footer"><button class="btn-teal" style="width:100%" onclick="${save}">Enregistrer</button></div></div></div>`;
+  if(h.modal === "pay"){
+    const list = state.musData.payments.filter(p=>String(p.member_id)===f.mid && p.month===f.month);
+    return wrap("Cotisation — " + esc(musMemberName(f.mid)), `
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div><label class="label">Mois concerné</label><input id="hp-month" type="month" value="${esc(f.month)}" /></div>
+        <div><label class="label">Montant versé (FCFA)</label><input id="hp-amount" type="number" min="1" inputmode="numeric" value="${esc(f.amount)}" /></div>
+        <div><label class="label">Date du versement</label><input id="hp-date" type="date" value="${esc(f.date)}" /></div>
+        <div><label class="label">Note (facultatif)</label><input id="hp-note" value="${esc(f.note)}" /></div>
+        ${list.length ? `<div><div class="label">Déjà enregistré pour ${esc(ymLabel(f.month))}</div>${list.map(p=>`<div style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:13px;"><span style="flex:1;">${esc(money(p.amount))} · ${esc(fmtDateFr(String(p.paid_on).slice(0,10)))}${p.note?" · "+esc(p.note):""}</span><button onclick="editMusPay('${p.id}')" style="background:var(--inputbg);border:none;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;color:var(--teal);">✏ Modifier</button><button onclick="delMusPay('${p.id}')" style="background:var(--inputbg);border:none;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;color:var(--coral);">🗑 Supprimer</button></div>`).join("")}</div>` : ""}
+      </div>`, "saveMusPay()");
+  }
+  if(h.modal === "case"){
+    const ms = musMembers();
+    return wrap(f.id ? "Modifier le cas" : "Nouveau cas", `
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div><label class="label">Type</label><select id="hc-kind" style="color:var(--text);background:var(--inputbg);border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:14px;width:100%;font-family:inherit;"><option value="peine" ${f.kind==="peine"?"selected":""}>🕊️ Peine (décès, maladie…)</option><option value="joie" ${f.kind==="joie"?"selected":""}>🎉 Joie (mariage, naissance…)</option></select></div>
+        <div><label class="label">Titre *</label><input id="hc-title" value="${esc(f.title)}" placeholder="Ex. : Décès de la mère de Frère Koffi" /></div>
+        <div><label class="label">Date *</label><input id="hc-date" type="date" value="${esc(f.date)}" /></div>
+        <div><label class="label">Membre concerné (facultatif)</label><select id="hc-benef" style="color:var(--text);background:var(--inputbg);border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:14px;width:100%;font-family:inherit;"><option value="">— Aucun / autre personne —</option>${ms.map(m=>`<option value="${m.id}" ${String(f.benef)===String(m.id)?"selected":""}>${esc(m.name)}</option>`).join("")}</select></div>
+        <div><label class="label">Montant suggéré par membre (facultatif)</label><input id="hc-exp" type="number" min="0" inputmode="numeric" value="${esc(f.expected)}" /></div>
+        <div><label class="label">Note (facultatif)</label><textarea id="hc-note" rows="2">${esc(f.note)}</textarea></div>
+      </div>`, "saveMusCase()");
+  }
+  if(h.modal === "cpay"){
+    const c = state.musData.cases.find(x=>String(x.id)===f.caseId);
+    const list = state.musData.casePay.filter(p=>String(p.case_id)===f.caseId && String(p.member_id)===f.mid);
+    return wrap("Participation — " + esc(musMemberName(f.mid)), `
+      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">${c ? esc(c.title) : ""}</p>
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div><label class="label">Montant versé (FCFA)</label><input id="hq-amount" type="number" min="1" inputmode="numeric" value="${esc(f.amount)}" /></div>
+        <div><label class="label">Date du versement</label><input id="hq-date" type="date" value="${esc(f.date)}" /></div>
+        <div><label class="label">Note (facultatif)</label><input id="hq-note" value="${esc(f.note)}" /></div>
+        ${list.length ? `<div><div class="label">Déjà enregistré</div>${list.map(p=>`<div style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:13px;"><span style="flex:1;">${esc(money(p.amount))} · ${esc(fmtDateFr(String(p.paid_on).slice(0,10)))}${p.note?" · "+esc(p.note):""}</span><button onclick="editMusCpay('${p.id}')" style="background:var(--inputbg);border:none;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;color:var(--teal);">✏ Modifier</button><button onclick="delMusCpay('${p.id}')" style="background:var(--inputbg);border:none;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;color:var(--coral);">🗑 Supprimer</button></div>`).join("")}</div>` : ""}
+      </div>`, "saveMusCpay()");
+  }
+  return "";
+}
+function renderMusHome(){
+  const h = state.mus;
+  const back = `<button onclick="closeMus()" style="background:none;border:none;color:var(--muted);font-size:13px;margin-bottom:16px;padding:0;">← Membres du groupe musical</button>`;
+  if(!state.musData.loaded) return back + `<div class="glass" style="padding:18px;"><p class="font-display" style="font-size:16px;margin:0 0 6px;">💰 Cotisations, peines et joies</p><p style="font-size:13px;color:var(--muted);margin:0;">Chargement…</p></div>`;
+  if(!state.musData.ready) return back + `<div class="glass" style="padding:18px;"><p class="font-display" style="font-size:16px;margin:0 0 6px;">💰 Cotisations, peines et joies</p><p style="font-size:13px;color:var(--muted);margin:0 0 8px;">Cette section n'est pas encore activée sur le serveur.</p><p style="font-size:12px;color:var(--muted2);margin:0;">Lance le fichier <b>cotisations-mus.sql</b> dans Supabase (projet zika-database), puis recharge l'appli.</p></div>`;
+  const seg = (v,l)=>`<button onclick="setMusTab('${v}')" style="flex:1;border:none;border-radius:12px;padding:10px 2px;font-size:12px;font-weight:700;${h.tab===v?"background:#fff;color:#16112A;box-shadow:0 2px 8px rgba(43,30,90,0.12);":"background:transparent;color:var(--muted);"}">${l}</button>`;
+  const tabs = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:14px;">${seg("cot","Mois")}${seg("an","Année")}${seg("pj","Peines et joies")}${seg("cfg","Réglages")}</div>`;
+  const body = h.tab==="an" ? renderMusYear() : h.tab==="pj" ? renderMusPJ() : h.tab==="cfg" ? renderMusConfig() : renderMusMonth();
+  return back + `<div class="font-display" style="font-size:17px;margin-bottom:12px;">💰 Groupe musical — Cotisations, peines et joies</div>` + tabs + body;
+}
+
+
 // ---------------- EFFECTIF PAR RUBRIQUE (nombre de personnes) ----------------
 function rubriqueStats(){
   const U = new Map(uniqueMembers().map(m=>[personId(m.name), m]));
@@ -2444,7 +2959,7 @@ async function handleDeleteDept(id){
 }
 
 function selectDept(id){ state.selectedDept = id; state.query=""; render(); }
-function backToDepts(){ state.selectedDept = null; state.hac.open = false; render(); }
+function backToDepts(){ state.selectedDept = null; state.hac.open = false; state.mus.open = false; render(); }
 
 // ---------------- RENDER ----------------
 // Filet de sécurité : si l'affichage échoue, on ferme les fenêtres ouvertes et on réessaie
@@ -2452,6 +2967,7 @@ function resetOverlays(){
   state.panel = null; state.eventPanel = null; state.adminPanel = null; state.detailMember = null;
   state.activityPanel = null; state.typesPanel = null; state.announceId = null; state.waList = null;
   if(state.hac){ state.hac.modal = null; state.hac.form = null; state.hac.confirm = null; }
+  if(state.mus){ state.mus.modal = null; state.mus.form = null; state.mus.confirm = null; }
 }
 function render(){
   try { renderCore(); }
@@ -2565,6 +3081,10 @@ function renderMain(){
     body = `
       <button onclick="backToDepts()" style="background:none;border:none;color:var(--muted);font-size:13px;margin-bottom:8px;padding:0;">← Toutes les rubriques</button>
       ${renderHacHome()}`;
+  } else if(state.tab === "rubriques" && state.selectedDept && isMusDept(state.selectedDept) && state.mus.open){
+    body = `
+      <button onclick="backToDepts()" style="background:none;border:none;color:var(--muted);font-size:13px;margin-bottom:8px;padding:0;">← Toutes les rubriques</button>
+      ${renderMusHome()}`;
   } else if(state.tab === "rubriques" && state.selectedDept){
     const list = deptMembers(state.selectedDept);
     body = `
@@ -2573,6 +3093,7 @@ function renderMain(){
         <span>🔍</span><input id="search-input" placeholder="Chercher un nom, un lieu, une fonction..." value="${esc(state.query)}" style="background:transparent;border:none;padding:4px;" oninput="state.query=this.value; renderMainListOnly();" />
       </div>
       ${isHacDept(state.selectedDept) ? `<button onclick="openHac()" style="width:100%;margin-bottom:10px;border:none;border-radius:16px;padding:14px;font-size:14px;font-weight:700;color:#16112A;background:linear-gradient(135deg,var(--gold),var(--gold2));">💰 Cotisations, peines et joies</button>` : ""}
+      ${isMusDept(state.selectedDept) ? `<button onclick="openMus()" style="width:100%;margin-bottom:10px;border:none;border-radius:16px;padding:14px;font-size:14px;font-weight:700;color:#16112A;background:linear-gradient(135deg,var(--gold),var(--gold2));">💰 Cotisations, peines et joies du groupe</button>` : ""}
       <button class="btn-teal" style="width:100%;margin-bottom:10px;" onclick="openWhatsAppGroup()">📱 Message groupé WhatsApp</button>
       <div style="display:flex;gap:8px;margin-bottom:16px;">
         <button class="glass" style="flex:1;padding:12px;font-size:13px;font-weight:700;border:none;" onclick="exportDeptExcel()">📊 Exporter Excel</button>
@@ -2712,7 +3233,7 @@ function renderMain(){
       ${body}
     </div>
 
-    ${state.tab==="rubriques" && state.selectedDept && !(isHacDept(state.selectedDept) && state.hac.open) ? `<button class="fab" onclick="openNewMember('${state.selectedDept}')">+</button>` : ""}
+    ${state.tab==="rubriques" && state.selectedDept && !(isHacDept(state.selectedDept) && state.hac.open) && !(isMusDept(state.selectedDept) && state.mus.open) ? `<button class="fab" onclick="openNewMember('${state.selectedDept}')">+</button>` : ""}
     ${state.tab==="rubriques" && !state.selectedDept && isMain ? `<button class="fab" onclick="openNewDept()">📁</button>` : ""}
 
     <nav class="nav glass-strong">
@@ -2734,6 +3255,7 @@ function renderMain(){
     ${state.announceId ? renderAnnounceModal() : ""}
     ${state.bul.open ? renderBulletinModal() : ""}
     ${state.hac.modal ? renderHacModal() : ""}
+    ${state.mus.modal ? renderMusModal() : ""}
     ${state.eventPanel ? renderEventModal() : ""}
     ${state.adminPanel ? renderAdminModal() : ""}
     ${state.detailMember ? renderMemberDetailModal() : ""}
