@@ -2359,7 +2359,7 @@ function renderMusHome(){
   const seg = (v,l)=>`<button onclick="setMusTab('${v}')" style="flex:1;border:none;border-radius:12px;padding:10px 2px;font-size:12px;font-weight:700;${h.tab===v?"background:#fff;color:#16112A;box-shadow:0 2px 8px rgba(43,30,90,0.12);":"background:transparent;color:var(--muted);"}">${l}</button>`;
   const tabs = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:14px;">${seg("cot","Mois")}${seg("an","Année")}${seg("pj","Peines et joies")}${seg("cfg","Réglages")}</div>`;
   const body = h.tab==="an" ? renderMusYear() : h.tab==="pj" ? renderMusPJ() : h.tab==="cfg" ? renderMusConfig() : renderMusMonth();
-  return back + `<div class="font-display" style="font-size:17px;margin-bottom:12px;">💰 Groupe musical — Cotisations, peines et joies</div>` + tabs + body;
+  return back + `<div class="font-display" style="font-size:17px;margin-bottom:10px;">💰 Groupe musical — Cotisations, peines et joies</div><button onclick="openNewMember('${musDeptId()}')" style="width:100%;margin-bottom:12px;border:none;border-radius:14px;padding:12px;font-size:13px;font-weight:700;background:var(--inputbg);color:var(--text,inherit);">➕ Ajouter un membre au groupe musical</button>` + tabs + body;
 }
 
 
