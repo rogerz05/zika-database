@@ -2375,6 +2375,66 @@ async function saveMusCaisse(){
   });
 }
 async function delMusCaisse(id){ if(!confirm("Supprimer cette opération ?")) return; await musRun(()=>sb(`mus_caisse?id=eq.${id}`, { method:"DELETE" })); }
+// ----- Bilan : diagrammes + sauvegarde complète -----
+function musBarsChart(title, series, labels, opts){
+  const mx = Math.max(1, ...series.flatMap(x=>x.values));
+  const cols = labels.map((lb,i)=>`<div style="flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;"><div style="display:flex;align-items:flex-end;gap:2px;height:110px;width:100%;justify-content:center;">${series.map(x=>`<div title="${esc(x.name)} : ${esc(nf0h(x.values[i]))}" style="flex:1;max-width:11px;border-radius:3px 3px 0 0;background:${x.color};height:${Math.max(x.values[i]>0?3:0, Math.round(x.values[i]/mx*110))}px;"></div>`).join("")}</div><div style="font-size:9px;color:var(--muted2);margin-top:4px;">${esc(String(lb).slice(0,3))}</div></div>`).join("");
+  const legend = series.map(x=>`<span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);margin-right:12px;"><span style="width:10px;height:10px;border-radius:3px;background:${x.color};display:inline-block;"></span>${esc(x.name)} · ${esc(nf0h(x.values.reduce((t,v)=>t+v,0)))}</span>`).join("");
+  return `<div class="glass" style="padding:14px;margin-bottom:12px;"><div class="font-display" style="font-size:14px;margin-bottom:2px;">${title}</div><div style="font-size:10px;color:var(--muted2);margin-bottom:8px;">Maximum : ${esc(nf0h(mx))} FCFA</div><div style="display:flex;gap:2px;border-bottom:1px solid var(--border);">${cols}</div><div style="margin-top:8px;">${legend}</div></div>`;
+}
+function renderMusBilan(){
+  const yr = musYear(), ms = musMembers(), cur = curYm();
+  const nav = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;"><button class="glass" onclick="musYearShift(-1)" style="width:44px;height:44px;border:none;font-size:20px;">‹</button><div class="font-display" style="flex:1;text-align:center;font-size:18px;">${yr}</div><button class="glass" onclick="musYearShift(1)" style="width:44px;height:44px;border:none;font-size:20px;">›</button></div>`;
+  const yms = MUS_MONTHS.map((_,i)=>yr + "-" + String(i+1).padStart(2,"0"));
+  const paid = yms.map(ym=>ms.reduce((t,m)=>t+musPaid(m.id, ym),0));
+  const due = yms.map(ym=>ym <= cur ? ms.reduce((t,m)=>t+musDue(m.id, ym),0) : 0);
+  const c1 = musBarsChart("Cotisations : collecté et attendu par mois", [{name:"Attendu", color:"#E3C26B", values:due},{name:"Collecté", color:"#0F7B4D", values:paid}], MUS_MONTHS);
+  // peines et joies
+  const cases = state.musData.cases.filter(c=>String(c.case_date||"").slice(0,4)===String(yr));
+  const sumKind = k => cases.filter(c=>c.kind===k).reduce((t,c)=>t + (musCaseTotals(c.id).total||0), 0);
+  const nKind = k => cases.filter(c=>c.kind===k).length;
+  const tp = sumKind("peine"), tj = sumKind("joie"), tt = tp + tj;
+  const pjBox = `<div class="glass" style="padding:14px;margin-bottom:12px;"><div class="font-display" style="font-size:14px;margin-bottom:10px;">Peines et joies collectées</div>${tt ? `<div style="display:flex;height:22px;border-radius:11px;overflow:hidden;background:var(--inputbg);"><div style="width:${(tp/tt*100).toFixed(1)}%;background:#7B6A9A;"></div><div style="width:${(tj/tt*100).toFixed(1)}%;background:#E8A23A;"></div></div>` : `<div style="font-size:13px;color:var(--muted);">Aucun cas enregistré en ${yr}.</div>`}<div style="margin-top:10px;font-size:12px;color:var(--muted);line-height:1.7;"><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:#7B6A9A;margin-right:6px;"></span>Peines : ${nKind("peine")} cas · ${esc(money(tp))}${tt?" ("+Math.round(tp/tt*100)+" %)":""}<br><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:#E8A23A;margin-right:6px;"></span>Joies : ${nKind("joie")} cas · ${esc(money(tj))}${tt?" ("+Math.round(tj/tt*100)+" %)":""}</div></div>`;
+  // caisse
+  let c3 = "";
+  if(state.musData.caisseReady){
+    const rows = musCaisseRows(), ent = yms.map(()=>0), dep = yms.map(()=>0);
+    state.musData.payments.forEach(p=>{ const d = String(p.paid_on||"").slice(0,10); if(d.slice(0,4)===String(yr)) ent[+d.slice(5,7)-1] += (+p.amount||0); });
+    rows.forEach(r=>{ const d = String(r.op_date||"").slice(0,10); if(d.slice(0,4)!==String(yr)) return; const i = +d.slice(5,7)-1; if(r.kind==="entree") ent[i] += (+r.amount||0); else dep[i] += (+r.amount||0); });
+    c3 = musBarsChart("Caisse : entrées et dépenses par mois", [{name:"Entrées", color:"#0F7B4D", values:ent},{name:"Dépenses", color:"#E2574C", values:dep}], MUS_MONTHS);
+  }
+  const bk = `<div class="glass" style="padding:14px;margin-bottom:12px;"><div class="font-display" style="font-size:14px;margin-bottom:4px;">💾 Sauvegarde du groupe musical</div><p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Toutes les années : montants par membre, cotisations, peines et joies, participations et caisse.</p><div style="display:flex;gap:8px;"><button onclick="musBackupExcel()" style="flex:1;border:none;border-radius:14px;padding:12px;font-size:13px;font-weight:700;background:var(--inputbg);">📊 Excel</button><button onclick="musBackupJson()" style="flex:1;border:none;border-radius:14px;padding:12px;font-size:13px;font-weight:700;background:var(--inputbg);">🗄 Fichier de secours</button></div><p style="font-size:11px;color:var(--muted2);margin:8px 0 0;">Excel : pour lire et imprimer. Fichier de secours (.json) : copie complète des données, à garder en lieu sûr.</p></div>`;
+  return nav + c1 + pjBox + c3 + bk;
+}
+function musBackupData(){
+  const d = state.musData, ms = musMembers();
+  return {
+    groupe:"Groupe musical", date:exportDate(), par:(state.session&&state.session.name)||"",
+    membres: ms.map(m=>({ id:m.id, nom:String(m.name||"").trim(), montant_mensuel:musAmountOf(m.id) })),
+    cotisations: d.payments, peines_et_joies: d.cases, participations: d.casePay,
+    caisse: d.caisseReady ? d.caisse : [], reglages: d.config
+  };
+}
+function musBackupExcel(){
+  const d = state.musData, ms = musMembers();
+  if(!d.loaded){ alert("Les données ne sont pas encore chargées."); return; }
+  const sum = (arr,f)=>arr.reduce((t,x)=>t+(+f(x)||0),0);
+  const cot = sum(d.payments,p=>p.amount), pj = sum(d.casePay,p=>p.amount);
+  const ce = d.caisseReady ? sum(d.caisse.filter(r=>r.kind==="entree"),r=>r.amount) : 0, cd = d.caisseReady ? sum(d.caisse.filter(r=>r.kind==="depense"),r=>r.amount) : 0;
+  const resume = [["Sauvegarde du groupe musical", ""],["Date", fmtDateFr(exportDate())],["Éditée par", (state.session&&state.session.name)||""],["Nombre de membres", ms.length],["Total des cotisations (FCFA)", cot],["Total peines et joies collecté (FCFA)", pj],["Entrées manuelles de la caisse (FCFA)", ce],["Dépenses de la caisse (FCFA)", cd],["Solde en caisse (FCFA)", cot + ce - cd]];
+  const mem = [["Membre","Cotisation mensuelle (FCFA)"]].concat(ms.map(m=>[String(m.name||"").trim(), musAmountOf(m.id)]));
+  const pay = [["Date de versement","Membre","Mois concerné","Montant (FCFA)","Note","Enregistré par"]].concat(d.payments.slice().sort((a,b)=>String(a.paid_on).localeCompare(String(b.paid_on))).map(p=>[fmtDateFr(String(p.paid_on).slice(0,10)), musMemberName(p.member_id), ymLabel(p.month), +p.amount, p.note||"", p.created_by||""]));
+  const cas = [["Date","Type","Titre","Concerné","Total collecté (FCFA)"]].concat(d.cases.slice().sort((a,b)=>String(a.case_date).localeCompare(String(b.case_date))).map(c=>[fmtDateFr(String(c.case_date).slice(0,10)), (MUS_KINDS[c.kind]||MUS_KINDS.peine).label, c.title||"", c.beneficiary_id ? musMemberName(c.beneficiary_id) : "", musCaseTotals(c.id).total]));
+  const caseById = new Map(d.cases.map(c=>[String(c.id), c]));
+  const par = [["Date du cas","Cas","Membre","Montant (FCFA)","Date de versement","Note"]].concat(d.casePay.map(p=>{ const c = caseById.get(String(p.case_id)) || {}; return [fmtDateFr(String(c.case_date||"").slice(0,10)), c.title||"", musMemberName(p.member_id), +p.amount, fmtDateFr(String(p.paid_on||"").slice(0,10)), p.note||""]; }));
+  const sheets = [{name:"Résumé", rows:resume},{name:"Membres", rows:mem},{name:"Cotisations", rows:pay},{name:"Peines et joies", rows:cas},{name:"Participations", rows:par}];
+  if(d.caisseReady) sheets.push({name:"Caisse", rows:[["Date","Type","Nature","Montant (FCFA)","Détail","Enregistré par"]].concat(d.caisse.slice().sort((a,b)=>String(a.op_date).localeCompare(String(b.op_date))).map(r=>[fmtDateFr(String(r.op_date).slice(0,10)), r.kind==="entree"?"Entrée":"Dépense", r.nature||"", +r.amount, r.note||"", r.created_by||""]))});
+  downloadBlob(buildXlsx(sheets), "sauvegarde-groupe-musical-" + exportDate() + ".xlsx");
+}
+function musBackupJson(){
+  if(!state.musData.loaded){ alert("Les données ne sont pas encore chargées."); return; }
+  downloadBlob(new Blob([JSON.stringify(musBackupData(), null, 1)], { type:"application/json" }), "sauvegarde-groupe-musical-" + exportDate() + ".json");
+}
 // ----- Fenêtres (paiement, cas, participation) -----
 function renderMusModal(){
   const h = state.mus, f = h.form;
@@ -2433,9 +2493,9 @@ function renderMusHome(){
   const back = `<button onclick="closeMus()" style="background:none;border:none;color:var(--muted);font-size:13px;margin-bottom:16px;padding:0;">← Membres du groupe musical</button>`;
   if(!state.musData.loaded) return back + `<div class="glass" style="padding:18px;"><p class="font-display" style="font-size:16px;margin:0 0 6px;">💰 Cotisations, peines et joies</p><p style="font-size:13px;color:var(--muted);margin:0;">Chargement…</p></div>`;
   if(!state.musData.ready) return back + `<div class="glass" style="padding:18px;"><p class="font-display" style="font-size:16px;margin:0 0 6px;">💰 Cotisations, peines et joies</p><p style="font-size:13px;color:var(--muted);margin:0 0 8px;">Cette section n'est pas encore activée sur le serveur.</p><p style="font-size:12px;color:var(--muted2);margin:0;">Lance le fichier <b>cotisations-mus.sql</b> dans Supabase (projet zika-database), puis recharge l'appli.</p></div>`;
-  const seg = (v,l)=>`<button onclick="setMusTab('${v}')" style="flex:1;border:none;border-radius:12px;padding:10px 2px;font-size:12px;font-weight:700;${h.tab===v?"background:#fff;color:#16112A;box-shadow:0 2px 8px rgba(43,30,90,0.12);":"background:transparent;color:var(--muted);"}">${l}</button>`;
-  const tabs = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:14px;">${seg("cot","Mois")}${seg("an","Année")}${seg("pj","Peines et joies")}${seg("caisse","Caisse")}${seg("cfg","Réglages")}</div>`;
-  const body = h.tab==="an" ? renderMusYear() : h.tab==="pj" ? renderMusPJ() : h.tab==="caisse" ? renderMusCaisse() : h.tab==="cfg" ? renderMusConfig() : renderMusMonth();
+  const seg = (v,l)=>`<button onclick="setMusTab('${v}')" style="flex:0 0 auto;white-space:nowrap;border:none;border-radius:12px;padding:10px 12px;font-size:12px;font-weight:700;${h.tab===v?"background:#fff;color:#16112A;box-shadow:0 2px 8px rgba(43,30,90,0.12);":"background:transparent;color:var(--muted);"}">${l}</button>`;
+  const tabs = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:14px;overflow-x:auto;">${seg("cot","Mois")}${seg("an","Année")}${seg("pj","Peines et joies")}${seg("caisse","Caisse")}${seg("bilan","Bilan")}${seg("cfg","Réglages")}</div>`;
+  const body = h.tab==="an" ? renderMusYear() : h.tab==="pj" ? renderMusPJ() : h.tab==="caisse" ? renderMusCaisse() : h.tab==="bilan" ? renderMusBilan() : h.tab==="cfg" ? renderMusConfig() : renderMusMonth();
   return back + `<div class="font-display" style="font-size:17px;margin-bottom:10px;">💰 Groupe musical — Cotisations, peines et joies</div><button onclick="openNewMember('${musDeptId()}')" style="width:100%;margin-bottom:12px;border:none;border-radius:14px;padding:12px;font-size:13px;font-weight:700;background:var(--inputbg);color:var(--text,inherit);">➕ Ajouter un membre au groupe musical</button>` + tabs + body;
 }
 
@@ -2797,7 +2857,7 @@ async function handleSaveActivity(){
   } catch(e){ state.error = "Erreur d'enregistrement : " + e.message; render(); }
 }
 async function handleDeleteActivity(id){
-  try { await sb(`activities?id=eq.${id}`, { method:"DELETE" }); state.activities = await sb("activities?select=*&order=activity_date.desc"); state.confirmDelete=null; render(); }
+  try { try { await sb(`activity_photos?activity_id=eq.${id}`, { method:"DELETE" }); state.actPhotos = (state.actPhotos||[]).filter(p=>String(p.activity_id)!==String(id)); } catch(e){} await sb(`activities?id=eq.${id}`, { method:"DELETE" }); state.activities = await sb("activities?select=*&order=activity_date.desc"); state.confirmDelete=null; render(); }
   catch(e){ state.error = e.message; render(); }
 }
 
@@ -3341,6 +3401,7 @@ function renderMain(){
     ${state.bul.open ? renderBulletinModal() : ""}
     ${state.hac.modal ? renderHacModal() : ""}
     ${state.mus.modal ? renderMusModal() : ""}
+    ${state.photoView ? renderPhotoViewer() : ""}
     ${state.eventPanel ? renderEventModal() : ""}
     ${state.adminPanel ? renderAdminModal() : ""}
     ${state.detailMember ? renderMemberDetailModal() : ""}
@@ -4041,6 +4102,84 @@ function exportBilanPDF(){
   setTimeout(()=>{ try{ w.focus(); w.print(); }catch(e){} }, 500);
 }
 
+// ----- Photos des activités -----
+const ACT_PHOTO_MAX = 5;
+function actPhotos(id){ return (state.actPhotos||[]).filter(p=>String(p.activity_id)===String(id)); }
+function ensureActPhotos(){
+  if(state.actPhotosStatus) return;
+  state.actPhotosStatus = "loading";
+  sb("activity_photos?select=*&order=created_at.asc").then(r=>{ state.actPhotos = Array.isArray(r) ? r : []; state.actPhotosStatus = "ready"; render(); }).catch(()=>{ state.actPhotos = []; state.actPhotosStatus = "missing"; render(); });
+}
+function toggleActPhotos(id){ state.actPhotoOpen = String(state.actPhotoOpen)===String(id) ? null : String(id); render(); }
+function viewActPhoto(pid){ state.photoView = String(pid); render(); }
+function closeActPhoto(){ state.photoView = null; render(); }
+async function compressImage(file, maxSide, quality){
+  try {
+    const url = URL.createObjectURL(file);
+    const img = await new Promise((res,rej)=>{ const i = new Image(); i.onload = ()=>res(i); i.onerror = rej; i.src = url; });
+    const k = Math.min(1, maxSide / Math.max(img.width, img.height));
+    const c = document.createElement("canvas"); c.width = Math.round(img.width*k); c.height = Math.round(img.height*k);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(url);
+    const blob = await new Promise(res=>c.toBlob(res, "image/jpeg", quality));
+    return blob || file;
+  } catch(e){ return file; }
+}
+async function addActPhotos(id, input){
+  let files = Array.from(input.files || []).filter(f=>/^image\//.test(f.type));
+  input.value = "";
+  if(!files.length) return;
+  const act = state.activities.find(x=>String(x.id)===String(id));
+  const room = ACT_PHOTO_MAX - actPhotos(id).length;
+  if(room <= 0){ state.actPhotoErr = `Limite de ${ACT_PHOTO_MAX} photos atteinte pour cette activité. Supprime une photo pour en ajouter une autre.`; render(); return; }
+  let cut = "";
+  if(files.length > room){ cut = `Seules ${room} photo${room>1?"s ont":" a"} été ajoutée${room>1?"s":""} : la limite est de ${ACT_PHOTO_MAX} par activité.`; files = files.slice(0, room); }
+  state.actPhotoBusy = { id:String(id), done:0, total:files.length, err:"" }; render();
+  let ok = 0;
+  for(const f of files){
+    try {
+      const blob = await compressImage(f, 1400, 0.75);
+      const path = `activity_${id}_${Date.now()}_${Math.random().toString(36).slice(2,8)}.jpg`;
+      const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${PHOTO_BUCKET}/${path}`, { method:"POST", headers:{ "apikey":ANON_KEY, "Authorization":`Bearer ${ANON_KEY}`, "Content-Type":"image/jpeg" }, body: blob });
+      if(!res.ok) throw new Error(await res.text().catch(()=>"") || "envoi refusé");
+      const url = `${SUPABASE_URL}/storage/v1/object/public/${PHOTO_BUCKET}/${path}`;
+      const rows = await sb("activity_photos", { method:"POST", body: JSON.stringify([{ activity_id:String(id), url, path, created_by: state.session.name }]) });
+      if(Array.isArray(rows) && rows[0]) state.actPhotos = (state.actPhotos||[]).concat([rows[0]]);
+      ok++;
+    } catch(e){ state.actPhotoBusy.err = "Une photo n'a pas pu être envoyée. Vérifie ta connexion et réessaie."; }
+    state.actPhotoBusy.done++; render();
+  }
+  const err = state.actPhotoBusy.err || cut; state.actPhotoBusy = null; state.actPhotoErr = err; render();
+  if(ok) logAction(`a ajouté ${ok} photo${ok>1?"s":""} à l'activité « ${act ? act.title : ""} »`);
+}
+async function delActPhoto(pid){
+  const ph = (state.actPhotos||[]).find(x=>String(x.id)===String(pid)); if(!ph) return;
+  if(!confirm("Supprimer cette photo ?")) return;
+  try {
+    await sb(`activity_photos?id=eq.${pid}`, { method:"DELETE" });
+    try { await fetch(`${SUPABASE_URL}/storage/v1/object/${PHOTO_BUCKET}/${ph.path}`, { method:"DELETE", headers:{ "apikey":ANON_KEY, "Authorization":`Bearer ${ANON_KEY}` } }); } catch(e){}
+    state.actPhotos = state.actPhotos.filter(x=>String(x.id)!==String(pid)); state.photoView = null;
+    const act = state.activities.find(x=>String(x.id)===String(ph.activity_id));
+    logAction(`a supprimé une photo de l'activité « ${act ? act.title : ""} »`);
+  } catch(e){ alert("La photo n'a pas pu être supprimée."); }
+  render();
+}
+function actPhotoPanel(a){
+  if(String(state.actPhotoOpen)!==String(a.id)) return "";
+  const wrap = inner => `<div style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(43,30,90,0.08);">${inner}</div>`;
+  if(state.actPhotosStatus==="missing") return wrap(`<p style="font-size:12px;color:var(--muted);margin:0;">Les photos ne sont pas encore activées. Exécute le fichier <b>activites-photos.sql</b> dans Supabase (SQL Editor), puis rouvre l'appli.</p>`);
+  const ph = actPhotos(a.id), busy = state.actPhotoBusy && state.actPhotoBusy.id===String(a.id) ? state.actPhotoBusy : null;
+  const grid = ph.length ? `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:10px;">${ph.map(p=>`<div onclick="viewActPhoto('${p.id}')" style="aspect-ratio:1;border-radius:10px;overflow:hidden;background:var(--inputbg);"><img src="${esc(p.url)}" loading="lazy" alt="Photo de l'activité" style="width:100%;height:100%;object-fit:cover;display:block;" /></div>`).join("")}</div>` : `<p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Aucune photo pour cette activité.</p>`;
+  const full = ph.length >= ACT_PHOTO_MAX;
+  const counter = `<p style="font-size:12px;color:var(--muted);margin:0 0 8px;">${ph.length} / ${ACT_PHOTO_MAX} photos</p>`;
+  const add = busy ? `<p style="font-size:12px;color:var(--muted);margin:0;">Envoi en cours… ${busy.done} / ${busy.total}</p>` : full ? `<p style="font-size:12px;color:var(--muted);margin:0;">Limite de ${ACT_PHOTO_MAX} photos atteinte. Supprime une photo pour en ajouter une autre.</p>` : `<label style="display:block;text-align:center;background:var(--inputbg);border-radius:12px;padding:11px;font-size:13px;font-weight:700;color:var(--teal);cursor:pointer;">➕ Ajouter des photos (${ACT_PHOTO_MAX - ph.length} max)<input type="file" accept="image/*" multiple style="display:none;" onchange="addActPhotos('${a.id}', this)" /></label>`;
+  const err = state.actPhotoErr && !busy ? `<p style="font-size:12px;color:var(--coral);margin:8px 0 0;">${esc(state.actPhotoErr)}</p>` : "";
+  return wrap(counter + grid + add + err);
+}
+function renderPhotoViewer(){
+  const ph = (state.actPhotos||[]).find(x=>String(x.id)===String(state.photoView)); if(!ph) return "";
+  return `<div class="modal-overlay" onclick="closeActPhoto()" style="background:rgba(10,8,20,0.92);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:16px;z-index:300;"><img src="${esc(ph.url)}" alt="Photo" style="max-width:100%;max-height:78vh;border-radius:12px;object-fit:contain;" /><div style="display:flex;gap:10px;" onclick="event.stopPropagation();"><button onclick="closeActPhoto()" style="border:none;border-radius:12px;padding:11px 20px;font-size:13px;font-weight:700;background:#fff;color:#241E38;">Fermer</button><button onclick="delActPhoto('${ph.id}')" style="border:none;border-radius:12px;padding:11px 20px;font-size:13px;font-weight:700;background:var(--coral);color:#fff;">🗑 Supprimer</button></div></div>`;
+}
 function renderActivityCard(a, past){
   const t = actType(a.category);
   const n = daysUntil(a.activity_date);
@@ -4060,15 +4199,18 @@ function renderActivityCard(a, past){
     <div style="display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid rgba(43,30,90,0.08);">
       ${a.activity_date && !past ? `<button onclick="openAnnounce('${a.id}')" style="background:var(--inputbg);border:none;border-radius:10px;padding:8px 14px;font-size:12px;font-weight:700;color:var(--violet);">📣 Annoncer</button>` : ""}
       ${a.activity_date && !past ? `<button onclick="addActivityToCalendar('${a.id}')" style="background:var(--inputbg);border:none;border-radius:10px;padding:8px 14px;font-size:12px;font-weight:700;color:#8B6A00;">⏰ Rappel</button>` : ""}
+      <button onclick="toggleActPhotos('${a.id}')" style="background:var(--inputbg);border:none;border-radius:10px;padding:8px 14px;font-size:12px;font-weight:700;color:var(--violet);">📷 Photos${actPhotos(a.id).length ? " (" + actPhotos(a.id).length + "/" + ACT_PHOTO_MAX + ")" : ""}</button>
       <button onclick="openEditActivityById('${a.id}')" style="background:var(--inputbg);border:none;border-radius:10px;padding:8px 14px;font-size:12px;font-weight:700;color:var(--teal);">✏ Modifier</button>
       ${confirming ?
         `<span style="display:flex;gap:8px;align-items:center;font-size:12px;"><span style="color:var(--muted);">Supprimer ?</span><button onclick="handleDeleteActivity('${a.id}')" style="background:var(--coral);border:none;border-radius:10px;padding:8px 14px;font-size:12px;font-weight:700;color:#fff;">Oui</button><button onclick="state.confirmDelete=null;render();" style="background:var(--inputbg);border:none;border-radius:10px;padding:8px 14px;font-size:12px;font-weight:700;color:var(--muted);">Non</button></span>` :
         `<button onclick="state.confirmDelete={type:'activity',id:'${a.id}'};render();" style="background:var(--inputbg);border:none;border-radius:10px;padding:8px 14px;font-size:12px;font-weight:700;color:var(--coral);">🗑 Supprimer</button>`}
     </div>
+    ${actPhotoPanel(a)}
   </div>`;
 }
 
 function renderActivitesTab(){
+  ensureActPhotos();
   const all = state.activities.slice();
   const list = state.actFilter==="all" ? all : state.actFilter==="__none__" ? all.filter(a=>!hasActType(a)) : all.filter(a=>personKey(actCat(a))===personKey(state.actFilter));
   const dated = x => x.activity_date;
