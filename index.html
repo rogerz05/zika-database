@@ -3112,6 +3112,15 @@ async function handleSaveMember(){
   } catch(e){ state.savingPhoto = false; state.error = "Erreur d'enregistrement : " + e.message; render(); }
 }
 
+async function deleteIncompleteMember(name){
+  const key = String(name||"").trim().toLowerCase();
+  const rows = state.members.filter(x=>(x.name||"").trim().toLowerCase()===key);
+  if(!rows.length) return;
+  const depts = Array.from(new Set(rows.map(x=>{ const d = state.departments.find(dep=>dep.id===x.dept_id); return d ? d.name : null; }).filter(Boolean)));
+  if(!confirm("Supprimer « " + String(name).trim() + " »" + (depts.length ? " (" + depts.join(", ") + ")" : "") + " ?\nLa fiche sera supprimée définitivement.")) return;
+  try { for(const r of rows) await sb(`members?id=eq.${r.id}`, { method:"DELETE" }); await loadData(); render(); }
+  catch(e){ state.error = e.message; render(); }
+}
 async function handleDeleteMember(id){
   try { await sb(`members?id=eq.${id}`, { method:"DELETE" }); await loadData(); state.confirmDelete=null; render(); }
   catch(e){ state.error = e.message; render(); }
@@ -3381,7 +3390,7 @@ function renderMain(){
                   <p style="font-size:11px;color:var(--coral);margin:2px 0 0;">Manque : ${m.missing.join(", ")}</p>
                   ${m.depts.length>0?`<p style="font-size:11px;color:var(--muted2);margin:2px 0 0;">${m.depts.map(esc).join(", ")}</p>`:""}
                 </div>
-                <button onclick='openEditMember(${JSON.stringify(m).replace(/'/g,"&#39;")})' style="background:none;border:none;color:var(--teal);font-size:12px;font-weight:600;flex-shrink:0;">✏ Compléter</button>
+                <div style="display:flex;gap:12px;align-items:center;flex-shrink:0;"><button onclick='openEditMember(${JSON.stringify(m).replace(/'/g,"&#39;")})' style="background:none;border:none;color:var(--teal);font-size:12px;font-weight:600;flex-shrink:0;">✏ Compléter</button><button onclick='deleteIncompleteMember(${JSON.stringify(m.name).replace(/'/g,"&#39;")})' style="background:none;border:none;color:var(--coral);font-size:12px;font-weight:600;flex-shrink:0;">🗑 Supprimer</button></div>
               </div>
             `).join("")}
         </div>
