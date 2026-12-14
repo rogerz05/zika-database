@@ -271,8 +271,11 @@ function describeChange(path, opts){
     return null;
   }
   if(table === "mus_config"){
+    if(method === "DELETE"){ const mm = String(path||"").match(/key=eq\.mdebut(?:%3A|:)([^&]+)/); if(mm) return "a rétabli la date de début par défaut de " + q(musMemberName(decodeURIComponent(mm[1]))); }
     let rows = []; try { rows = JSON.parse(opts.body || "[]"); } catch(e) {}
-    const mt = Array.isArray(rows) ? rows.find(r=>r.key==="montant") : null, db = Array.isArray(rows) ? rows.find(r=>r.key==="debut") : null;
+    const md = Array.isArray(rows) ? rows.find(r=>String(r.key).startsWith("mdebut:")) : null;
+    if(md) return "a fixé le début des cotisations de " + q(musMemberName(String(md.key).slice(7))) + " à " + ymLabel(md.value);
+    const mt = Array.isArray(rows) ? rows.find(r=>String(r.key).startsWith("montant")) : null, db = Array.isArray(rows) ? rows.find(r=>String(r.key).startsWith("debut")) : null;
     return "a modifié les réglages des cotisations de « " + musLabel() + " »" + (mt ? " : " + money(mt.value) + " par mois" : "") + (db ? " (à partir de " + ymLabel(db.value) + ")" : "");
   }
   if(table === "mus_amounts"){
@@ -1906,7 +1909,11 @@ function musMemberName(id){ const m = state.members.find(x=>String(x.id)===Strin
 function musDefaultAmount(){ return +state.musData.config.montant || 0; }
 function musStart(){ return state.musData.config.debut || (new Date().getFullYear() + "-01"); }
 function musAmountOf(mid){ const a = state.musData.amounts[String(mid)]; return (a !== undefined && a !== null) ? +a : musDefaultAmount(); }
-function musDue(mid, ym){ if(ym < musStart()) return 0; const a = musAmountOf(mid); return a > 0 ? a : 0; }
+function musMemberStart(mid){ return ((state.musData.memberStart||{})[String(mid)]) || musStart(); }
+function musEarliest(){ let e = musStart(); Object.values(state.musData.memberStart||{}).forEach(v=>{ if(v && v < e) e = v; }); return e; }
+function musSec(){ return /amis de jesus/.test(personKey(musLabel())) ? "amis" : "mus"; }
+function musHasPJ(){ return !/amis de jesus/.test(personKey(musLabel())); }
+function musDue(mid, ym){ if(ym < musMemberStart(mid)) return 0; const a = musAmountOf(mid); return a > 0 ? a : 0; }
 function musPaid(mid, ym){ return state.musData.payments.filter(p=>String(p.member_id)===String(mid) && p.month===ym).reduce((t,p)=>t+(+p.amount||0),0); }
 function musStatus(mid, ym){
   const due = musDue(mid, ym), paid = musPaid(mid, ym);
@@ -1926,7 +1933,8 @@ async function loadMus(){
     ]);
     const cur = String(musDeptId()), legacy = String(musLegacyId());
     const amounts = {}; am.forEach(a=>{ amounts[String(a.member_id)] = +a.amount; });
-    const config = {}; cfg.forEach(c=>{ const k = String(c.key); if(cur===legacy){ if(!k.includes("@")) config[k] = c.value; } else if(k.endsWith("@"+cur)) config[k.slice(0, k.length-cur.length-1)] = c.value; });
+    const config = {}; cfg.forEach(c=>{ const k = String(c.key); if(cur===legacy){ if(!k.includes("@") && !k.startsWith("mdebut:")) config[k] = c.value; } else if(k.endsWith("@"+cur)) config[k.slice(0, k.length-cur.length-1)] = c.value; });
+    const memberStart = {}; cfg.forEach(c=>{ const k = String(c.key); if(k.startsWith("mdebut:") && c.value) memberStart[k.slice(7)] = c.value; });
     const deptOf = mid => { const m = state.members.find(x=>String(x.id)===String(mid)); return m ? String(m.dept_id) : null; };
     const payF = pay.filter(p=>{ const d = deptOf(p.member_id); return cur===legacy ? !(d && d!==cur && musDeptIds().map(String).includes(d)) : d===cur; });
     const casF = cas.filter(c=>String(c.dept_id || legacy) === cur);
@@ -1934,10 +1942,10 @@ async function loadMus(){
     const cpF = cp.filter(x=>caseIds.has(String(x.case_id)));
     let caisse = [], caisseReady = false;
     try { caisse = await sb("mus_caisse?select=*&order=op_date.desc,created_at.desc"); caisseReady = true; caisse = caisse.filter(r=>String(r.dept_id || legacy) === cur); } catch(e){ caisse = []; caisseReady = false; }
-    state.musData = { loaded:true, ready:true, payments:payF, cases:casF, casePay:cpF, amounts, config, caisse, caisseReady };
+    state.musData = { loaded:true, ready:true, payments:payF, cases:casF, casePay:cpF, amounts, config, memberStart, caisse, caisseReady };
   } catch(e){ state.musData.loaded = true; state.musData.ready = false; }
 }
-function openMus(){ if(!canCotis("mus")) return; state.musData.loaded = false; state.mus.open = true; state.mus.caseId = null; state.mus.confirm = null; render(); loadMus().then(()=>{ if(state.mus.open) render(); }); }
+function openMus(){ if(!canCotis(musSec())) return; state.musData.loaded = false; state.mus.open = true; if(!musHasPJ() && state.mus.tab === "pj") state.mus.tab = "cot"; state.mus.caseId = null; state.mus.confirm = null; render(); loadMus().then(()=>{ if(state.mus.open) render(); }); }
 function closeMus(){ state.mus.open = false; state.mus.modal = null; render(); }
 function setMusTab(t){ state.mus.tab = t; state.mus.caseId = null; state.mus.confirm = null; render(); }
 function setMusMonth(v){ if(v) state.mus.month = v; render(); }
@@ -2010,7 +2018,7 @@ function renderMusMonth(){
     </div>`;
   }).join("");
   const relance = rest > 0 ? `<button class="btn-teal" style="width:100%;margin-bottom:12px;" onclick="musRemindUnpaid()">💬 Relancer les impayés par WhatsApp</button>` : "";
-  const before = ym < musStart() ? `<div class="glass" style="padding:12px 14px;margin-bottom:12px;font-size:12px;color:var(--muted);">Ce mois est <b>avant le début des cotisations</b> (${esc(ymLabel(musStart()))}), donc il n'est pas compté comme impayé. Tu peux quand même enregistrer un versement avec <b>＋</b>, ou reculer la date de début dans <button onclick="setMusTab('cfg')" style="background:none;border:none;color:#8B6A00;font-weight:700;padding:0;font-size:12px;">Réglages</button>.</div>` : "";
+  const before = ym < musEarliest() ? `<div class="glass" style="padding:12px 14px;margin-bottom:12px;font-size:12px;color:var(--muted);">Ce mois est <b>avant le début des cotisations</b> (${esc(ymLabel(musEarliest()))}), donc il n'est pas compté comme impayé. Tu peux quand même enregistrer un versement avec <b>＋</b>, ou reculer la date de début dans <button onclick="setMusTab('cfg')" style="background:none;border:none;color:#8B6A00;font-weight:700;padding:0;font-size:12px;">Réglages</button>.</div>` : "";
   const warn = musDefaultAmount() <= 0 && Object.keys(state.musData.amounts).length === 0 ? `<div class="glass" style="padding:12px 14px;margin-bottom:12px;font-size:12px;color:var(--coral);">Aucun montant de cotisation défini : va dans <b>Réglages</b> pour fixer la cotisation mensuelle.</div>` : "";
   return nav + warn + before + cards + relance + (ms.length ? list : `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans cette rubrique.</div>`);
 }
@@ -2312,6 +2320,13 @@ async function saveMusConfig(){
   if(debut) rows.push({ key:"debut" + suf, value: debut });
   await musRun(()=>sb("mus_config?on_conflict=key", { method:"POST", prefer:"resolution=merge-duplicates,return=minimal", body: JSON.stringify(rows) }));
 }
+async function saveMusMemberStart(mid, val){
+  const v = String(val).trim(), key = "mdebut:" + String(mid);
+  await musRun(async()=>{
+    if(v === "") await sb(`mus_config?key=eq.${encodeURIComponent(key)}`, { method:"DELETE" });
+    else await sb("mus_config?on_conflict=key", { method:"POST", prefer:"resolution=merge-duplicates,return=minimal", body: JSON.stringify([{ key, value:v }]) });
+  });
+}
 async function saveMusAmount(mid, val){
   const v = String(val).trim();
   await musRun(async()=>{
@@ -2329,9 +2344,9 @@ function renderMusConfig(){
       <button class="btn-teal" style="width:100%;" onclick="saveMusConfig()">Enregistrer</button>
     </div>
     <div class="glass" style="padding:14px;">
-      <div class="font-display" style="font-size:14px;margin-bottom:4px;">Montant par membre (facultatif)</div>
-      <p style="font-size:11px;color:var(--muted2);margin:0 0 10px;">Laisse vide pour appliquer le montant général. Mets <b>0</b> pour dispenser un membre de la cotisation.</p>
-      ${ms.map(m=>`<div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;"><span style="flex:1;font-size:13px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.name)}</span><input type="number" min="0" inputmode="numeric" value="${state.musData.amounts[String(m.id)] !== undefined ? state.musData.amounts[String(m.id)] : ""}" placeholder="${musDefaultAmount() || "—"}" onchange="saveMusAmount('${m.id}', this.value)" style="width:110px;text-align:right;" /></div>`).join("") || `<p style="font-size:13px;color:var(--muted);margin:0;">Aucun membre dans cette rubrique.</p>`}
+      <div class="font-display" style="font-size:14px;margin-bottom:4px;">Début et montant de chaque membre (facultatif)</div>
+      <p style="font-size:11px;color:var(--muted2);margin:0 0 10px;">Indique pour chaque membre le mois où il a commencé à cotiser et son montant mensuel. Les mois avant son début ne comptent ni comme impayés ni dans les montants attendus. Laisse vide pour appliquer la date et le montant généraux. Mets <b>0</b> pour dispenser un membre.</p>
+      ${ms.length ? ms.map(m=>{ const ms0 = (state.musData.memberStart||{})[String(m.id)] || "", am0 = state.musData.amounts[String(m.id)]; return `<div style="padding:10px 0;border-top:1px solid var(--border);"><div style="font-size:13px;font-weight:700;margin-bottom:6px;">${esc(m.name)}</div><div style="display:flex;gap:8px;"><div style="flex:1;min-width:0;"><div style="font-size:10px;color:var(--muted2);margin-bottom:3px;">A commencé en</div><input type="month" value="${esc(ms0)}" onchange="saveMusMemberStart('${m.id}', this.value)" style="width:100%;" /></div><div style="flex:1;min-width:0;"><div style="font-size:10px;color:var(--muted2);margin-bottom:3px;">Montant / mois (FCFA)</div><input type="number" min="0" inputmode="numeric" value="${am0 !== undefined ? am0 : ""}" placeholder="${musDefaultAmount() || "—"}" onchange="saveMusAmount('${m.id}', this.value)" style="width:100%;text-align:right;" /></div></div></div>`; }).join("") : `<p style="font-size:13px;color:var(--muted);margin:0;">Aucun membre dans cette rubrique.</p>`}
     </div>`;
 }
 // ----- Caisse : entrées, dépenses, solde -----
@@ -2416,7 +2431,7 @@ function renderMusBilan(){
     c3 = musBarsChart("Caisse : entrées et dépenses par mois", [{name:"Entrées", color:"#0F7B4D", values:ent},{name:"Dépenses", color:"#E2574C", values:dep}], MUS_MONTHS);
   }
   const bk = `<div class="glass" style="padding:14px;margin-bottom:12px;"><div class="font-display" style="font-size:14px;margin-bottom:4px;">💾 Sauvegarde — ${esc(musLabel())}</div><p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Toutes les années : montants par membre, cotisations, peines et joies, participations et caisse.</p><div style="display:flex;gap:8px;"><button onclick="musBackupExcel()" style="flex:1;border:none;border-radius:14px;padding:12px;font-size:13px;font-weight:700;background:var(--inputbg);">📊 Excel</button><button onclick="musBackupJson()" style="flex:1;border:none;border-radius:14px;padding:12px;font-size:13px;font-weight:700;background:var(--inputbg);">🗄 Fichier de secours</button></div><p style="font-size:11px;color:var(--muted2);margin:8px 0 0;">Excel : pour lire et imprimer. Fichier de secours (.json) : copie complète des données, à garder en lieu sûr.</p></div>`;
-  return nav + c1 + pjBox + c3 + bk;
+  return nav + c1 + (musHasPJ() ? pjBox : "") + c3 + bk;
 }
 function musBackupData(){
   const d = state.musData, ms = musMembers();
@@ -2433,13 +2448,13 @@ function musBackupExcel(){
   const sum = (arr,f)=>arr.reduce((t,x)=>t+(+f(x)||0),0);
   const cot = sum(d.payments,p=>p.amount), pj = sum(d.casePay,p=>p.amount);
   const ce = d.caisseReady ? sum(d.caisse.filter(r=>r.kind==="entree"),r=>r.amount) : 0, cd = d.caisseReady ? sum(d.caisse.filter(r=>r.kind==="depense"),r=>r.amount) : 0;
-  const resume = [["Sauvegarde — " + musLabel(), ""],["Date", fmtDateFr(exportDate())],["Éditée par", (state.session&&state.session.name)||""],["Nombre de membres", ms.length],["Total des cotisations (FCFA)", cot],["Total peines et joies collecté (FCFA)", pj],["Entrées manuelles de la caisse (FCFA)", ce],["Dépenses de la caisse (FCFA)", cd],["Solde en caisse (FCFA)", cot + ce - cd]];
+  const resume = [["Sauvegarde — " + musLabel(), ""],["Date", fmtDateFr(exportDate())],["Éditée par", (state.session&&state.session.name)||""],["Nombre de membres", ms.length],["Total des cotisations (FCFA)", cot],...(musHasPJ() ? [["Total peines et joies collecté (FCFA)", pj]] : []),["Entrées manuelles de la caisse (FCFA)", ce],["Dépenses de la caisse (FCFA)", cd],["Solde en caisse (FCFA)", cot + ce - cd]];
   const mem = [["Membre","Cotisation mensuelle (FCFA)"]].concat(ms.map(m=>[String(m.name||"").trim(), musAmountOf(m.id)]));
   const pay = [["Date de versement","Membre","Mois concerné","Montant (FCFA)","Note","Enregistré par"]].concat(d.payments.slice().sort((a,b)=>String(a.paid_on).localeCompare(String(b.paid_on))).map(p=>[fmtDateFr(String(p.paid_on).slice(0,10)), musMemberName(p.member_id), ymLabel(p.month), +p.amount, p.note||"", p.created_by||""]));
   const cas = [["Date","Type","Titre","Concerné","Total collecté (FCFA)"]].concat(d.cases.slice().sort((a,b)=>String(a.case_date).localeCompare(String(b.case_date))).map(c=>[fmtDateFr(String(c.case_date).slice(0,10)), (MUS_KINDS[c.kind]||MUS_KINDS.peine).label, c.title||"", c.beneficiary_id ? musMemberName(c.beneficiary_id) : "", musCaseTotals(c.id).total]));
   const caseById = new Map(d.cases.map(c=>[String(c.id), c]));
   const par = [["Date du cas","Cas","Membre","Montant (FCFA)","Date de versement","Note"]].concat(d.casePay.map(p=>{ const c = caseById.get(String(p.case_id)) || {}; return [fmtDateFr(String(c.case_date||"").slice(0,10)), c.title||"", musMemberName(p.member_id), +p.amount, fmtDateFr(String(p.paid_on||"").slice(0,10)), p.note||""]; }));
-  const sheets = [{name:"Résumé", rows:resume},{name:"Membres", rows:mem},{name:"Cotisations", rows:pay},{name:"Peines et joies", rows:cas},{name:"Participations", rows:par}];
+  const sheets = [{name:"Résumé", rows:resume},{name:"Membres", rows:mem},{name:"Cotisations", rows:pay}].concat(musHasPJ() ? [{name:"Peines et joies", rows:cas},{name:"Participations", rows:par}] : []);
   if(d.caisseReady) sheets.push({name:"Caisse", rows:[["Date","Type","Nature","Montant (FCFA)","Détail","Enregistré par"]].concat(d.caisse.slice().sort((a,b)=>String(a.op_date).localeCompare(String(b.op_date))).map(r=>[fmtDateFr(String(r.op_date).slice(0,10)), r.kind==="entree"?"Entrée":"Dépense", r.nature||"", +r.amount, r.note||"", r.created_by||""]))});
   downloadBlob(buildXlsx(sheets), "sauvegarde-" + musSlug() + "-" + exportDate() + ".xlsx");
 }
@@ -2506,9 +2521,9 @@ function renderMusHome(){
   if(!state.musData.loaded) return back + `<div class="glass" style="padding:18px;"><p class="font-display" style="font-size:16px;margin:0 0 6px;">💰 Cotisations, peines et joies</p><p style="font-size:13px;color:var(--muted);margin:0;">Chargement…</p></div>`;
   if(!state.musData.ready) return back + `<div class="glass" style="padding:18px;"><p class="font-display" style="font-size:16px;margin:0 0 6px;">💰 Cotisations, peines et joies</p><p style="font-size:13px;color:var(--muted);margin:0 0 8px;">Cette section n'est pas encore activée sur le serveur.</p><p style="font-size:12px;color:var(--muted2);margin:0;">Lance le fichier <b>cotisations-mus.sql</b> dans Supabase (projet zika-database), puis recharge l'appli.</p></div>`;
   const seg = (v,l)=>`<button onclick="setMusTab('${v}')" style="flex:0 0 auto;white-space:nowrap;border:none;border-radius:12px;padding:10px 12px;font-size:12px;font-weight:700;${h.tab===v?"background:#fff;color:#16112A;box-shadow:0 2px 8px rgba(43,30,90,0.12);":"background:transparent;color:var(--muted);"}">${l}</button>`;
-  const tabs = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:14px;overflow-x:auto;">${seg("cot","Mois")}${seg("an","Année")}${seg("pj","Peines et joies")}${seg("caisse","Caisse")}${seg("bilan","Bilan")}${seg("cfg","Réglages")}</div>`;
-  const body = h.tab==="an" ? renderMusYear() : h.tab==="pj" ? renderMusPJ() : h.tab==="caisse" ? renderMusCaisse() : h.tab==="bilan" ? renderMusBilan() : h.tab==="cfg" ? renderMusConfig() : renderMusMonth();
-  return back + `<div class="font-display" style="font-size:17px;margin-bottom:10px;">💰 ${esc(musLabel())} — Cotisations, peines et joies</div><button onclick="openNewMember('${musDeptId()}')" style="width:100%;margin-bottom:12px;border:none;border-radius:14px;padding:12px;font-size:13px;font-weight:700;background:var(--inputbg);color:var(--text,inherit);">➕ Ajouter un membre</button>` + tabs + body;
+  const tabs = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:14px;overflow-x:auto;">${seg("cot","Mois")}${seg("an","Année")}${musHasPJ() ? seg("pj","Peines et joies") : ""}${seg("caisse","Caisse")}${seg("bilan","Bilan")}${seg("cfg","Réglages")}</div>`;
+  const body = h.tab==="an" ? renderMusYear() : h.tab==="pj" && musHasPJ() ? renderMusPJ() : h.tab==="caisse" ? renderMusCaisse() : h.tab==="bilan" ? renderMusBilan() : h.tab==="cfg" ? renderMusConfig() : renderMusMonth();
+  return back + `<div class="font-display" style="font-size:17px;margin-bottom:10px;">💰 ${esc(musLabel())} — ${musHasPJ() ? "Cotisations, peines et joies" : "Cotisations mensuelles"}</div><button onclick="openNewMember('${musDeptId()}')" style="width:100%;margin-bottom:12px;border:none;border-radius:14px;padding:12px;font-size:13px;font-weight:700;background:var(--inputbg);color:var(--text,inherit);">➕ Ajouter un membre</button>` + tabs + body;
 }
 
 
@@ -2885,7 +2900,7 @@ async function handleSaveAdmin(){
   if(!name || !code) return;
   state.error = "";
   const ch = id => { const e = document.getElementById(id); return !!(e && e.checked); };
-  const acces = [ch("adm-acc-hac") ? "hac" : "", ch("adm-acc-mus") ? "mus" : ""].filter(Boolean).join(",");
+  const acces = [ch("adm-acc-hac") ? "hac" : "", ch("adm-acc-mus") ? "mus" : "", ch("adm-acc-amis") ? "amis" : ""].filter(Boolean).join(",");
   try {
     if(state.adminPanel === "new"){
       const row = { id:`s_${Date.now()}`, name, code, role:"secondary" };
@@ -3286,7 +3301,7 @@ function renderMain(){
     body = `
       <button onclick="backToDepts()" style="background:none;border:none;color:var(--muted);font-size:13px;margin-bottom:8px;padding:0;">← Toutes les rubriques</button>
       ${renderHacHome()}`;
-  } else if(state.tab === "rubriques" && state.selectedDept && isMusDept(state.selectedDept) && state.mus.open && canCotis("mus")){
+  } else if(state.tab === "rubriques" && state.selectedDept && isMusDept(state.selectedDept) && state.mus.open && canCotis(musSec())){
     body = `
       <button onclick="backToDepts()" style="background:none;border:none;color:var(--muted);font-size:13px;margin-bottom:8px;padding:0;">← Toutes les rubriques</button>
       ${renderMusHome()}`;
@@ -3299,7 +3314,7 @@ function renderMain(){
         <span>🔍</span><input id="search-input" placeholder="Chercher un nom, un lieu, une fonction..." value="${esc(state.query)}" style="background:transparent;border:none;padding:4px;" oninput="state.query=this.value; renderMainListOnly();" />
       </div>
       ${isHacDept(state.selectedDept) && canCotis("hac") ? `<button onclick="openHac()" style="width:100%;margin-bottom:10px;border:none;border-radius:16px;padding:14px;font-size:14px;font-weight:700;color:#16112A;background:linear-gradient(135deg,var(--gold),var(--gold2));">💰 Cotisations, peines et joies</button>` : ""}
-      ${isMusDept(state.selectedDept) && canCotis("mus") ? `<button onclick="openMus()" style="width:100%;margin-bottom:10px;border:none;border-radius:16px;padding:14px;font-size:14px;font-weight:700;color:#16112A;background:linear-gradient(135deg,var(--gold),var(--gold2));">💰 Cotisations, peines et joies du groupe</button>` : ""}
+      ${isMusDept(state.selectedDept) && canCotis(musSec()) ? `<button onclick="openMus()" style="width:100%;margin-bottom:10px;border:none;border-radius:16px;padding:14px;font-size:14px;font-weight:700;color:#16112A;background:linear-gradient(135deg,var(--gold),var(--gold2));">💰 ${musHasPJ() ? "Cotisations, peines et joies du groupe" : "Cotisations mensuelles"}</button>` : ""}
       ${isMusDept(state.selectedDept) ? `<p style="font-size:11px;color:var(--muted2);margin:-2px 0 10px;">ℹ️ Les membres de cette rubrique ne sont pas comptés dans le total des membres de l'église.</p>` : ""}
       <button class="btn-teal" style="width:100%;margin-bottom:10px;" onclick="openWhatsAppGroup()">📱 Message groupé WhatsApp</button>
       <div style="display:flex;gap:8px;margin-bottom:16px;">
@@ -3408,7 +3423,7 @@ function renderMain(){
         <h2 class="font-display" style="font-size:13px;color:var(--muted);margin:0 0 8px;">Administrateurs</h2>
         <div class="glass" style="overflow:hidden;margin-bottom:12px;">
           ${state.admins.map(a=>`<div class="ledger-row" style="padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <div style="display:flex;align-items:center;gap:8px;min-width:0;"><span style="color:var(--teal)">✓</span><span style="font-size:14px;">${esc(a.name)}</span> <span style="font-size:11px;color:var(--muted2)">(${a.role==='main'?'principal':'secondaire'})</span>${a.role!=='main' ? `<span style="font-size:11px;color:var(--muted2);">· ${(()=>{ const v = String(a.acces_cotis||"").split(",").filter(Boolean); return v.length ? "accès : " + v.map(x=>x==="hac"?"HAC":"Musical").join(", ") : "aucun accès cotisations"; })()}</span>` : ""}</div>
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;"><span style="color:var(--teal)">✓</span><span style="font-size:14px;">${esc(a.name)}</span> <span style="font-size:11px;color:var(--muted2)">(${a.role==='main'?'principal':'secondaire'})</span>${a.role!=='main' ? `<span style="font-size:11px;color:var(--muted2);">· ${(()=>{ const v = String(a.acces_cotis||"").split(",").filter(Boolean); return v.length ? "accès : " + v.map(x=>x==="hac"?"HAC":x==="amis"?"Amis de Jésus-Christ":"Musical").join(", ") : "aucun accès cotisations"; })()}</span>` : ""}</div>
             <div style="display:flex;gap:10px;flex-shrink:0;">
               <button onclick='openEditAdmin(${JSON.stringify(a).replace(/'/g,"&#39;")})' style="background:none;border:none;color:var(--teal);font-size:12px;font-weight:600;">✏</button>
               ${a.role!=="main" ? (state.confirmDelete?.type==="admin" && state.confirmDelete.id===a.id ?
@@ -3441,7 +3456,7 @@ function renderMain(){
       ${body}
     </div>
 
-    ${state.tab==="rubriques" && state.selectedDept && !(isHacDept(state.selectedDept) && state.hac.open && canCotis("hac")) && !(isMusDept(state.selectedDept) && state.mus.open && canCotis("mus")) ? `<button class="fab" onclick="openNewMember('${state.selectedDept}')">+</button>` : ""}
+    ${state.tab==="rubriques" && state.selectedDept && !(isHacDept(state.selectedDept) && state.hac.open && canCotis("hac")) && !(isMusDept(state.selectedDept) && state.mus.open && canCotis(musSec())) ? `<button class="fab" onclick="openNewMember('${state.selectedDept}')">+</button>` : ""}
     ${state.tab==="rubriques" && !state.selectedDept && isMain ? `<button class="fab" onclick="openNewDept()">📁</button>` : ""}
 
     <nav class="nav glass-strong">
@@ -3911,6 +3926,7 @@ function renderAdminModal(){
             ${f.role==="main" ? "" : `<div><label class="label">Peut voir « Cotisations, peines et joies »</label>
               <label style="display:flex;align-items:center;gap:10px;padding:8px 0;font-size:14px;"><input id="adm-acc-hac" type="checkbox" style="width:20px;height:20px;" ${String(f.acces||"").split(",").includes("hac")?"checked":""} /> HAC</label>
               <label style="display:flex;align-items:center;gap:10px;padding:8px 0;font-size:14px;"><input id="adm-acc-mus" type="checkbox" style="width:20px;height:20px;" ${String(f.acces||"").split(",").includes("mus")?"checked":""} /> Groupe musical</label>
+              <label style="display:flex;align-items:center;gap:10px;padding:8px 0;font-size:14px;"><input id="adm-acc-amis" type="checkbox" style="width:20px;height:20px;" ${String(f.acces||"").split(",").includes("amis")?"checked":""} /> Les amis de Jésus-Christ</label>
               <p style="font-size:11px;color:var(--muted2);margin:4px 0 0;">Décoché = cette section est cachée à cet administrateur. L'administrateur principal y a toujours accès.</p></div>`}
           </div>
         </div>
