@@ -3151,6 +3151,13 @@ function renderDeptTiles(){
     </button>`;
   }).join("")}</div>`;
 }
+async function refreshApp(){
+  try {
+    if("serviceWorker" in navigator){ const rs = await navigator.serviceWorker.getRegistrations(); for(const r of rs) await r.unregister(); }
+    if(window.caches){ const ks = await caches.keys(); for(const k of ks) await caches.delete(k); }
+  } catch(e){}
+  const u = new URL(location.href); u.searchParams.set("v", String(Date.now())); location.replace(u.toString());
+}
 function selectDept(id){ state.selectedDept = id; state.query=""; render(); }
 function backToDepts(){ state.selectedDept = null; state.hac.open = false; state.mus.open = false; render(); }
 
@@ -3413,6 +3420,7 @@ function renderMain(){
             ${state.tab==="rubriques" && !state.selectedDept ? `<p class="count">${state.departments.length} rubrique${state.departments.length!==1?'s':''} · ${uniqueMembers().length} membre${uniqueMembers().length!==1?'s':''} (personnes uniques)</p>` : ""}
           </div>
         </div>
+        <button onclick="refreshApp()" class="logout-btn" style="margin-right:6px;" title="Actualiser l'appli" aria-label="Actualiser l'appli">🔄</button>
         <button onclick="logout()" class="logout-btn">↩ ${esc(state.session.name.split(" ")[0])}</button>
       </div>
       ${state.error ? `<p style="color:var(--coral);font-size:13px;margin:0 0 12px;">${esc(state.error)}</p>` : ""}
