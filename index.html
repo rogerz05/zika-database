@@ -204,26 +204,26 @@ function describeChange(path, opts){
     return null;
   }
   if(table === "mus_payments"){
-    if(method === "POST" && body) return `a enregistré la cotisation du groupe musical de ${q(musMemberName(body.member_id))} (${ymLabel(body.month)}) : ${money(body.amount)}`;
-    if(method === "PATCH") return "a modifié une cotisation du groupe musical";
-    if(method === "DELETE"){ const p = id ? state.musData.payments.find(x=>String(x.id)===String(id)) : null; return "a supprimé une cotisation du groupe musical" + (p ? " de " + q(musMemberName(p.member_id)) + " (" + ymLabel(p.month) + ")" : ""); }
+    if(method === "POST" && body) return `a enregistré la cotisation de « ${musLabel()} » de ${q(musMemberName(body.member_id))} (${ymLabel(body.month)}) : ${money(body.amount)}`;
+    if(method === "PATCH") return "a modifié une cotisation de « " + musLabel() + " »";
+    if(method === "DELETE"){ const p = id ? state.musData.payments.find(x=>String(x.id)===String(id)) : null; return "a supprimé une cotisation de « " + musLabel() + " »" + (p ? " de " + q(musMemberName(p.member_id)) + " (" + ymLabel(p.month) + ")" : ""); }
     return null;
   }
   if(table === "mus_caisse"){
-    if(method === "POST" && body) return body.kind==="depense" ? `a enregistré une dépense du groupe musical : ${q(body.nature)} — ${money(body.amount)}` : `a enregistré une entrée du groupe musical : ${q(body.nature)} — ${money(body.amount)}`;
-    if(method === "PATCH") return "a modifié une opération de la caisse du groupe musical";
-    if(method === "DELETE"){ const r = id ? (state.musData.caisse||[]).find(x=>String(x.id)===String(id)) : null; return "a supprimé une opération de la caisse du groupe musical" + (r ? " : " + q(r.nature) + " — " + money(r.amount) : ""); }
+    if(method === "POST" && body) return body.kind==="depense" ? `a enregistré une dépense de « ${musLabel()} » : ${q(body.nature)} — ${money(body.amount)}` : `a enregistré une entrée de « ${musLabel()} » : ${q(body.nature)} — ${money(body.amount)}`;
+    if(method === "PATCH") return "a modifié une opération de la caisse de « " + musLabel() + " »";
+    if(method === "DELETE"){ const r = id ? (state.musData.caisse||[]).find(x=>String(x.id)===String(id)) : null; return "a supprimé une opération de la caisse de « " + musLabel() + " »" + (r ? " : " + q(r.nature) + " — " + money(r.amount) : ""); }
     return null;
   }
   if(table === "mus_cases"){
-    if(method === "POST" && body) return `a ouvert un cas de ${body.kind==="joie"?"joie":"peine"} au groupe musical : ${q(body.title)}`;
-    if(method === "PATCH" && body && body.title) return `a modifié le cas du groupe musical ${q(body.title)}`;
-    if(method === "DELETE" && id){ const c = state.musData.cases.find(x=>String(x.id)===String(id)); return "a supprimé le cas du groupe musical " + q(c ? c.title : ""); }
+    if(method === "POST" && body) return `a ouvert un cas de ${body.kind==="joie"?"joie":"peine"} à « ${musLabel()} » : ${q(body.title)}`;
+    if(method === "PATCH" && body && body.title) return `a modifié le cas de « ${musLabel()} » ${q(body.title)}`;
+    if(method === "DELETE" && id){ const c = state.musData.cases.find(x=>String(x.id)===String(id)); return "a supprimé le cas de « " + musLabel() + " » " + q(c ? c.title : ""); }
     return null;
   }
   if(table === "mus_case_pay"){
     if(method === "POST" && body){ const c = state.musData.cases.find(x=>String(x.id)===String(body.case_id)); return `a enregistré la participation de ${q(musMemberName(body.member_id))} au cas ${q(c ? c.title : "")} : ${money(body.amount)}`; }
-    if(method === "DELETE" && id) return "a supprimé une participation à un cas du groupe musical";
+    if(method === "DELETE" && id) return "a supprimé une participation à un cas de « " + musLabel() + " »";
     return null;
   }
   if(table === "activity_types"){
@@ -273,7 +273,7 @@ function describeChange(path, opts){
   if(table === "mus_config"){
     let rows = []; try { rows = JSON.parse(opts.body || "[]"); } catch(e) {}
     const mt = Array.isArray(rows) ? rows.find(r=>r.key==="montant") : null, db = Array.isArray(rows) ? rows.find(r=>r.key==="debut") : null;
-    return "a modifié les réglages des cotisations du groupe musical" + (mt ? " : " + money(mt.value) + " par mois" : "") + (db ? " (à partir de " + ymLabel(db.value) + ")" : "");
+    return "a modifié les réglages des cotisations de « " + musLabel() + " »" + (mt ? " : " + money(mt.value) + " par mois" : "") + (db ? " (à partir de " + ymLabel(db.value) + ")" : "");
   }
   if(table === "mus_amounts"){
     if(method === "POST" && body) return `a fixé la cotisation de ${q(musMemberName(body.member_id))} à ${money(body.amount)} par mois`;
@@ -1894,8 +1894,13 @@ function renderHacHome(){
 const MUS_MONTHS = ["Janv","Févr","Mars","Avr","Mai","Juin","Juil","Août","Sept","Oct","Nov","Déc"];
 function musMonth(){ return state.mus.month || curYm(); }
 function musYear(){ return state.mus.year || curYm().slice(0,4); }
-function musDeptId(){ const d = state.departments.find(x=>/musi|chorale|louange|orchestre/.test(personKey(x.name))); return d ? d.id : null; }
-function isMusDept(id){ return !!id && id === musDeptId(); }
+function musDeptIds(){ return state.departments.filter(x=>/musi|chorale|louange|orchestre|amis de jesus/.test(personKey(x.name))).map(x=>x.id); }
+function musLegacyId(){ const d = state.departments.find(x=>/musi|chorale|louange|orchestre/.test(personKey(x.name))); return d ? d.id : null; }
+function isMusDept(id){ return !!id && musDeptIds().includes(id); }
+function musDeptId(){ if(isMusDept(state.selectedDept)) return state.selectedDept; return musLegacyId() || musDeptIds()[0] || null; }
+function musLabel(){ const d = state.departments.find(x=>x.id===musDeptId()); return d ? String(d.name||"").trim() : "Groupe musical"; }
+function musSlug(){ return personKey(musLabel()).replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"") || "groupe"; }
+function musDeptExtra(){ return musDeptId() !== musLegacyId() ? { dept_id: musDeptId() } : {}; }
 function musMembers(){ const id = musDeptId(); return state.members.filter(m=>m.dept_id===id).sort(byName); }
 function musMemberName(id){ const m = state.members.find(x=>String(x.id)===String(id)); return m ? String(m.name||"").trim() : "membre supprimé"; }
 function musDefaultAmount(){ return +state.musData.config.montant || 0; }
@@ -1919,14 +1924,20 @@ async function loadMus(){
       sb("mus_amounts?select=*"),
       sb("mus_config?select=*")
     ]);
+    const cur = String(musDeptId()), legacy = String(musLegacyId());
     const amounts = {}; am.forEach(a=>{ amounts[String(a.member_id)] = +a.amount; });
-    const config = {}; cfg.forEach(c=>{ config[c.key] = c.value; });
+    const config = {}; cfg.forEach(c=>{ const k = String(c.key); if(cur===legacy){ if(!k.includes("@")) config[k] = c.value; } else if(k.endsWith("@"+cur)) config[k.slice(0, k.length-cur.length-1)] = c.value; });
+    const deptOf = mid => { const m = state.members.find(x=>String(x.id)===String(mid)); return m ? String(m.dept_id) : null; };
+    const payF = pay.filter(p=>{ const d = deptOf(p.member_id); return cur===legacy ? !(d && d!==cur && musDeptIds().map(String).includes(d)) : d===cur; });
+    const casF = cas.filter(c=>String(c.dept_id || legacy) === cur);
+    const caseIds = new Set(casF.map(c=>String(c.id)));
+    const cpF = cp.filter(x=>caseIds.has(String(x.case_id)));
     let caisse = [], caisseReady = false;
-    try { caisse = await sb("mus_caisse?select=*&order=op_date.desc,created_at.desc"); caisseReady = true; } catch(e){ caisse = []; caisseReady = false; }
-    state.musData = { loaded:true, ready:true, payments:pay, cases:cas, casePay:cp, amounts, config, caisse, caisseReady };
+    try { caisse = await sb("mus_caisse?select=*&order=op_date.desc,created_at.desc"); caisseReady = true; caisse = caisse.filter(r=>String(r.dept_id || legacy) === cur); } catch(e){ caisse = []; caisseReady = false; }
+    state.musData = { loaded:true, ready:true, payments:payF, cases:casF, casePay:cpF, amounts, config, caisse, caisseReady };
   } catch(e){ state.musData.loaded = true; state.musData.ready = false; }
 }
-function openMus(){ if(!canCotis("mus")) return; state.mus.open = true; state.mus.caseId = null; state.mus.confirm = null; render(); loadMus().then(()=>{ if(state.mus.open) render(); }); }
+function openMus(){ if(!canCotis("mus")) return; state.musData.loaded = false; state.mus.open = true; state.mus.caseId = null; state.mus.confirm = null; render(); loadMus().then(()=>{ if(state.mus.open) render(); }); }
 function closeMus(){ state.mus.open = false; state.mus.modal = null; render(); }
 function setMusTab(t){ state.mus.tab = t; state.mus.caseId = null; state.mus.confirm = null; render(); }
 function setMusMonth(v){ if(v) state.mus.month = v; render(); }
@@ -1974,7 +1985,7 @@ function musRemindUnpaid(){
   if(!list.length){ alert("Personne à relancer (impayés avec un numéro valide)."); return; }
   state.waList = list; state.waLabel = "Impayés de " + ymLabel(ym);
   state.waGreet = ""; state.waSent = {};
-  state.waText = "Bonjour {nom}, petit rappel : la cotisation mensuelle du groupe musical de " + ymLabel(ym).toLowerCase() + " (" + money(musDefaultAmount()) + ") n'a pas encore été reçue. Merci de passer la régler. Que Dieu vous bénisse !";
+  state.waText = "Bonjour {nom}, petit rappel : la cotisation mensuelle (" + musLabel() + ") de " + ymLabel(ym).toLowerCase() + " (" + money(musDefaultAmount()) + ") n'a pas encore été reçue. Merci de passer la régler. Que Dieu vous bénisse !";
   state.panel = "whatsapp"; render();
 }
 function renderMusMonth(){
@@ -2001,7 +2012,7 @@ function renderMusMonth(){
   const relance = rest > 0 ? `<button class="btn-teal" style="width:100%;margin-bottom:12px;" onclick="musRemindUnpaid()">💬 Relancer les impayés par WhatsApp</button>` : "";
   const before = ym < musStart() ? `<div class="glass" style="padding:12px 14px;margin-bottom:12px;font-size:12px;color:var(--muted);">Ce mois est <b>avant le début des cotisations</b> (${esc(ymLabel(musStart()))}), donc il n'est pas compté comme impayé. Tu peux quand même enregistrer un versement avec <b>＋</b>, ou reculer la date de début dans <button onclick="setMusTab('cfg')" style="background:none;border:none;color:#8B6A00;font-weight:700;padding:0;font-size:12px;">Réglages</button>.</div>` : "";
   const warn = musDefaultAmount() <= 0 && Object.keys(state.musData.amounts).length === 0 ? `<div class="glass" style="padding:12px 14px;margin-bottom:12px;font-size:12px;color:var(--coral);">Aucun montant de cotisation défini : va dans <b>Réglages</b> pour fixer la cotisation mensuelle.</div>` : "";
-  return nav + warn + before + cards + relance + (ms.length ? list : `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans la rubrique du groupe musical.</div>`);
+  return nav + warn + before + cards + relance + (ms.length ? list : `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans cette rubrique.</div>`);
 }
 // ----- Année -----
 function musYearData(){
@@ -2049,11 +2060,11 @@ function renderMusYear(){
     <p style="font-size:11px;color:var(--muted2);margin:-4px 0 12px;">${amt ? "Montants versés par mois, en FCFA. <span style=\"color:#9A6A00;\">Orange</span> : versement partiel · <span style=\"color:#C23B2E;\">rouge</span> : impayé · · : hors cotisation ou à venir." : "✓ payé · ◐ partiel · ✕ impayé · · hors cotisation ou à venir."} <b>Touche une case pour enregistrer ou corriger un versement</b>, même pour un mois passé. « Retard » = ce qui reste dû jusqu'à ce mois.</p>`;
   const mchart = (() => { const mx = Math.max(1, ...foot); return `<div class="glass" style="padding:14px;margin-bottom:12px;"><div class="font-display" style="font-size:14px;margin-bottom:10px;">Collecté par mois</div><div style="display:flex;align-items:flex-end;gap:4px;height:110px;border-bottom:1px solid var(--border);">${foot.map(v=>`<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;"><span style="font-size:9px;color:var(--muted);margin-bottom:2px;">${v?Math.round(v/1000)+"k":""}</span><div style="width:100%;max-width:22px;height:${v?Math.max(4,Math.round(v/mx*80)):0}px;background:linear-gradient(180deg,var(--gold),var(--gold2));border-radius:5px 5px 0 0;"></div></div>`).join("")}</div><div style="display:flex;gap:4px;margin-top:5px;">${MUS_MONTHS.map(m=>`<span style="flex:1;text-align:center;font-size:10px;color:var(--muted2);">${m.slice(0,1)}</span>`).join("")}</div></div>`; })();
   const exp = `<div style="display:flex;gap:8px;margin-bottom:12px;"><button class="glass" style="flex:1;padding:12px;font-size:13px;font-weight:700;border:none;" onclick="musExportYear()">📊 Excel</button><button class="glass" style="flex:1;padding:12px;font-size:13px;font-weight:700;border:none;" onclick="musExportYearPDF()">📄 PDF / Imprimer</button></div>`;
-  return nav + cards + (data.length ? table + mchart + exp : `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans la rubrique du groupe musical.</div>`);
+  return nav + cards + (data.length ? table + mchart + exp : `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans cette rubrique.</div>`);
 }
 function musExportYear(){
   const yr = musYear(), data = musYearData();
-  if(!data.length){ alert("Aucun membre dans la rubrique du groupe musical."); return; }
+  if(!data.length){ alert("Aucun membre dans cette rubrique."); return; }
   const head = ["Membre"].concat(MUS_MONTHS, ["Total payé","Dû à ce jour","Reste à payer"]);
   const rows = [head];
   data.forEach(r=>rows.push([String(r.m.name||"").trim()].concat(r.cells.map(c=>c.st.paid), [r.paid, r.due, r.late])));
@@ -2062,7 +2073,7 @@ function musExportYear(){
   const det = [["Date","Membre","Mois concerné","Montant (FCFA)","Note","Enregistré par"]];
   state.musData.payments.filter(p=>String(p.month).startsWith(yr+"-")).slice().sort((a,b)=>String(a.paid_on).localeCompare(String(b.paid_on)))
     .forEach(p=>det.push([fmtDateFr(String(p.paid_on).slice(0,10)), musMemberName(p.member_id), ymLabel(p.month), +p.amount, p.note||"", p.created_by||""]));
-  downloadBlob(buildXlsx([{ name:"Cotisations " + yr, rows }, { name:"Paiements", rows:det }]), "musical-cotisations-" + yr + ".xlsx");
+  downloadBlob(buildXlsx([{ name:"Cotisations " + yr, rows }, { name:"Paiements", rows:det }]), musSlug() + "-cotisations-" + yr + ".xlsx");
 }
 // ----- Peines et joies -----
 const MUS_KINDS = { peine:{ icon:"🕊️", label:"Peine", color:"#6B6485" }, joie:{ icon:"🎉", label:"Joie", color:"#0F7B4D" } };
@@ -2102,7 +2113,7 @@ async function saveMusCase(){
   const date = document.getElementById("hc-date").value, benef = document.getElementById("hc-benef").value;
   const expected = +document.getElementById("hc-exp").value || null, note = document.getElementById("hc-note").value.trim();
   if(!title || !date){ state.mus.err = "Indique un titre et une date."; render(); return; }
-  const body = { kind, title, case_date:date, beneficiary_id: benef || null, expected, note };
+  const body = { kind, title, case_date:date, beneficiary_id: benef || null, expected, note, ...musDeptExtra() };
   await musRun(async()=>{
     if(f.id) await sb(`mus_cases?id=eq.${f.id}`, { method:"PATCH", body: JSON.stringify(body) });
     else await sb("mus_cases", { method:"POST", body: JSON.stringify([{ ...body, created_by: state.session.name }]) });
@@ -2145,7 +2156,7 @@ function musRemindCase(cid){
   const list = musMembers().filter(m=>!t.byMember.has(String(m.id)) && String(m.id)!==String(c.beneficiary_id) && waNumber(m.contact));
   if(!list.length){ alert("Tout le monde a participé, ou aucun numéro valide."); return; }
   state.waList = list; state.waLabel = "Participation : " + c.title; state.waGreet = ""; state.waSent = {};
-  state.waText = "Bonjour {nom}, le groupe musical organise une participation pour " + (c.kind==="peine" ? "la peine" : "la joie") + " suivante : " + c.title + " (" + fmtDateFr(String(c.case_date).slice(0,10)) + ")." + (+c.expected > 0 ? " Montant suggéré : " + money(c.expected) + "." : "") + " Merci pour votre soutien. Que Dieu vous bénisse !";
+  state.waText = "Bonjour {nom}, " + musLabel() + " organise une participation pour " + (c.kind==="peine" ? "la peine" : "la joie") + " suivante : " + c.title + " (" + fmtDateFr(String(c.case_date).slice(0,10)) + ")." + (+c.expected > 0 ? " Montant suggéré : " + money(c.expected) + "." : "") + " Merci pour votre soutien. Que Dieu vous bénisse !";
   state.panel = "whatsapp"; render();
 }
 function musCasesOfYear(){ const yr = musYear(); return state.musData.cases.filter(c=>String(c.case_date||"").startsWith(yr+"-")); }
@@ -2176,7 +2187,7 @@ function renderMusCaseDetail(){
     </div>
     <div style="display:flex;gap:8px;margin-bottom:12px;">${stat("Total collecté", money(t.total))}${stat("Participants", partic + " / " + eligible.length, eligible.length ? Math.round(partic/eligible.length*100) + " %" : "")}</div>
     ${partic < eligible.length ? `<button class="btn-teal" style="width:100%;margin-bottom:12px;" onclick="musRemindCase('${c.id}')">💬 Relancer ceux qui n'ont pas participé</button>` : ""}
-    ${rows || `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans la rubrique du groupe musical.</div>`}`;
+    ${rows || `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans cette rubrique.</div>`}`;
 }
 function renderMusPJ(){
   if(state.mus.caseId) return renderMusCaseDetail();
@@ -2200,7 +2211,7 @@ function renderMusPJ(){
       totals.forEach(({c,t})=>{ if(String(c.beneficiary_id)===String(m.id)) return; eligibleCases++; if(t.byMember.has(String(m.id))){ n++; tot += t.byMember.get(String(m.id)); } });
       return { m, n, tot, eligibleCases };
     });
-    body = `<div class="glass" style="overflow:hidden;"><div style="display:flex;gap:8px;padding:10px 14px 4px;font-size:11px;color:var(--muted2);"><span style="flex:1;">Membre</span><span style="min-width:50px;text-align:right;">Cas</span><span style="min-width:78px;text-align:right;">Versé</span></div>${rows.map(r=>`<div class="ledger-row" style="display:flex;align-items:center;gap:8px;padding:9px 14px;"><span style="flex:1;font-size:13px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.m.name)}</span><span style="min-width:50px;text-align:right;font-size:12px;color:${r.eligibleCases && r.n===r.eligibleCases ? "#0F7B4D" : "var(--muted)"};">${r.n}/${r.eligibleCases}</span><span style="min-width:78px;text-align:right;font-size:12px;font-weight:700;">${nf0h(r.tot)}</span></div>`).join("") || `<p style="padding:14px;font-size:13px;color:var(--muted);margin:0;">Aucun membre dans la rubrique du groupe musical.</p>`}</div><p style="font-size:11px;color:var(--muted2);margin:8px 0 0;">« Cas » = nombre de cas auxquels le membre a participé sur le total des cas de l'année (le concerné n'est pas compté). Montants en FCFA.</p>`;
+    body = `<div class="glass" style="overflow:hidden;"><div style="display:flex;gap:8px;padding:10px 14px 4px;font-size:11px;color:var(--muted2);"><span style="flex:1;">Membre</span><span style="min-width:50px;text-align:right;">Cas</span><span style="min-width:78px;text-align:right;">Versé</span></div>${rows.map(r=>`<div class="ledger-row" style="display:flex;align-items:center;gap:8px;padding:9px 14px;"><span style="flex:1;font-size:13px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.m.name)}</span><span style="min-width:50px;text-align:right;font-size:12px;color:${r.eligibleCases && r.n===r.eligibleCases ? "#0F7B4D" : "var(--muted)"};">${r.n}/${r.eligibleCases}</span><span style="min-width:78px;text-align:right;font-size:12px;font-weight:700;">${nf0h(r.tot)}</span></div>`).join("") || `<p style="padding:14px;font-size:13px;color:var(--muted);margin:0;">Aucun membre dans cette rubrique.</p>`}</div><p style="font-size:11px;color:var(--muted2);margin:8px 0 0;">« Cas » = nombre de cas auxquels le membre a participé sur le total des cas de l'année (le concerné n'est pas compté). Montants en FCFA.</p>`;
   } else {
     body = totals.length ? totals.map(({c,t})=>{
       const k = MUS_KINDS[c.kind] || MUS_KINDS.peine;
@@ -2227,7 +2238,7 @@ function musPjMatrixData(){
 function musPjMatrixHtml(){
   const { cases, tots, rows } = musPjMatrixData();
   if(!cases.length) return `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun cas en ${musYear()}. Ajoute une peine ou une joie pour remplir le tableau.</div>`;
-  if(!rows.length) return `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans la rubrique du groupe musical.</div>`;
+  if(!rows.length) return `<div class="glass" style="padding:18px;text-align:center;font-size:13px;color:var(--muted);">Aucun membre dans cette rubrique.</div>`;
   const th = cases.map(c=>{
     const k = MUS_KINDS[c.kind] || MUS_KINDS.peine, t = String(c.title||"");
     return `<th onclick="openMusCaseDetail('${c.id}')" title="${esc(t)}" style="cursor:pointer;min-width:74px;max-width:84px;padding:6px 4px;font-size:9px;line-height:1.2;color:var(--muted);font-weight:700;border-bottom:3px solid ${k.color};vertical-align:bottom;"><div style="font-size:14px;">${k.icon}</div>${esc(bShort(String(c.case_date).slice(0,10)))}<div style="font-weight:400;overflow:hidden;max-height:36px;">${esc(t.length>26 ? t.slice(0,25)+"…" : t)}</div></th>`;
@@ -2251,7 +2262,7 @@ function musOpenPrint(title, sub, bodyHtml){
 }
 function musExportYearPDF(){
   const yr = musYear(), data = musYearData();
-  if(!data.length){ alert("Aucun membre dans la rubrique du groupe musical."); return; }
+  if(!data.length){ alert("Aucun membre dans cette rubrique."); return; }
   const totPaid = data.reduce((t,r)=>t+r.paid,0), totDue = data.reduce((t,r)=>t+r.due,0), totLate = data.reduce((t,r)=>t+r.late,0);
   const rate = totDue ? Math.round(Math.min(totPaid,totDue)/totDue*100) : 0;
   const cell = c => { const st = c.st; if(st.k==="none") return `<td class="mut">·</td>`; if(st.k==="paid") return `<td class="ok">${nf0h(st.paid)}</td>`; if(st.k==="partial") return `<td class="part">${nf0h(st.paid)}</td>`; if(st.k==="unpaid") return `<td class="ko">0</td>`; return `<td class="mut">${st.paid ? nf0h(st.paid) : "·"}</td>`; };
@@ -2260,7 +2271,7 @@ function musExportYearPDF(){
   const html = `<div class="kpi"><div>Collecté<b>${money(totPaid)}</b></div><div>Attendu à ce jour<b>${money(totDue)}</b></div><div>Impayés cumulés<b>${money(totLate)}</b></div><div>Recouvrement<b>${rate} %</b></div></div>
     <table><tr><th>Membre</th>${MUS_MONTHS.map(m=>`<th>${m}</th>`).join("")}<th>Total payé</th><th>Dû à ce jour</th><th>Reste</th></tr>${rows}<tr class="t"><td class="l">Total</td>${colTot.map(v=>`<td>${v?nf0h(v):"·"}</td>`).join("")}<td>${nf0h(totPaid)}</td><td>${nf0h(totDue)}</td><td>${totLate?nf0h(totLate):"—"}</td></tr></table>
     <p class="mut" style="font-size:10px;">Montants en FCFA · vert : payé · orange : partiel · rouge : impayé · · : hors cotisation ou à venir.</p>`;
-  musOpenPrint("Cotisations groupe musical " + yr, "Cotisations mensuelles du groupe musical · année " + yr + " · édité le " + fmtDateFr(exportDate()), html);
+  musOpenPrint("Cotisations " + musLabel() + " " + yr, "Cotisations mensuelles · " + musLabel() + " · année " + yr + " · édité le " + fmtDateFr(exportDate()), html);
 }
 function musExportCasesPDF(){
   const yr = musYear(), { cases, tots, rows } = musPjMatrixData();
@@ -2273,7 +2284,7 @@ function musExportCasesPDF(){
     <h2>Participation de chaque membre</h2><table><tr><th>Membre</th>${head}<th>Total versé</th><th>Cas</th></tr>${body}<tr class="t"><td class="l">Total collecté</td>${tots.map(t=>`<td>${t.total?nf0h(t.total):"—"}</td>`).join("")}<td>${nf0h(grand)}</td><td></td></tr></table>
     <h2>Liste des cas</h2><table><tr><th>Date</th><th>Type</th><th>Titre</th><th>Concerné</th><th>Collecté</th><th>Participation</th></tr>${list}</table>
     <p class="mut" style="font-size:10px;">Montants en FCFA · le membre concerné n'est pas compté dans la participation.</p>`;
-  musOpenPrint("Peines et joies groupe musical " + yr, "Peines et joies du groupe musical · année " + yr + " · édité le " + fmtDateFr(exportDate()), html);
+  musOpenPrint("Peines et joies " + musLabel() + " " + yr, "Peines et joies · " + musLabel() + " · année " + yr + " · édité le " + fmtDateFr(exportDate()), html);
 }
 function musExportCases(){
   const yr = musYear(), cases = musCasesOfYear().slice().sort((a,b)=>String(a.case_date).localeCompare(String(b.case_date)));
@@ -2291,13 +2302,14 @@ function musExportCases(){
   });
   const mem = [["Membre","Cas auxquels il a participé","Cas de l'année","Total versé (FCFA)","% de participation"]];
   Array.from(perMember.values()).forEach(x=>mem.push([x.name, x.n, x.el, x.tot, x.el ? Math.round(x.n/x.el*100) + " %" : ""]));
-  downloadBlob(buildXlsx([{ name:"Cas " + yr, rows:lines }, { name:"Par membre", rows:mem }, { name:"Détail", rows:detail }]), "musical-peines-et-joies-" + yr + ".xlsx");
+  downloadBlob(buildXlsx([{ name:"Cas " + yr, rows:lines }, { name:"Par membre", rows:mem }, { name:"Détail", rows:detail }]), musSlug() + "-peines-et-joies-" + yr + ".xlsx");
 }
 // ----- Réglages -----
 async function saveMusConfig(){
   const montant = document.getElementById("hs-montant").value.trim(), debut = document.getElementById("hs-debut").value;
-  const rows = [{ key:"montant", value: String(Math.max(0, +montant || 0)) }];
-  if(debut) rows.push({ key:"debut", value: debut });
+  const suf = musDeptId() === musLegacyId() ? "" : "@" + musDeptId();
+  const rows = [{ key:"montant" + suf, value: String(Math.max(0, +montant || 0)) }];
+  if(debut) rows.push({ key:"debut" + suf, value: debut });
   await musRun(()=>sb("mus_config?on_conflict=key", { method:"POST", prefer:"resolution=merge-duplicates,return=minimal", body: JSON.stringify(rows) }));
 }
 async function saveMusAmount(mid, val){
@@ -2319,7 +2331,7 @@ function renderMusConfig(){
     <div class="glass" style="padding:14px;">
       <div class="font-display" style="font-size:14px;margin-bottom:4px;">Montant par membre (facultatif)</div>
       <p style="font-size:11px;color:var(--muted2);margin:0 0 10px;">Laisse vide pour appliquer le montant général. Mets <b>0</b> pour dispenser un membre de la cotisation.</p>
-      ${ms.map(m=>`<div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;"><span style="flex:1;font-size:13px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.name)}</span><input type="number" min="0" inputmode="numeric" value="${state.musData.amounts[String(m.id)] !== undefined ? state.musData.amounts[String(m.id)] : ""}" placeholder="${musDefaultAmount() || "—"}" onchange="saveMusAmount('${m.id}', this.value)" style="width:110px;text-align:right;" /></div>`).join("") || `<p style="font-size:13px;color:var(--muted);margin:0;">Aucun membre dans la rubrique du groupe musical.</p>`}
+      ${ms.map(m=>`<div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;"><span style="flex:1;font-size:13px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.name)}</span><input type="number" min="0" inputmode="numeric" value="${state.musData.amounts[String(m.id)] !== undefined ? state.musData.amounts[String(m.id)] : ""}" placeholder="${musDefaultAmount() || "—"}" onchange="saveMusAmount('${m.id}', this.value)" style="width:110px;text-align:right;" /></div>`).join("") || `<p style="font-size:13px;color:var(--muted);margin:0;">Aucun membre dans cette rubrique.</p>`}
     </div>`;
 }
 // ----- Caisse : entrées, dépenses, solde -----
@@ -2336,7 +2348,7 @@ function musCaisseSums(year){
 }
 function renderMusCaisse(){
   const yr = musYear();
-  if(!state.musData.caisseReady) return `<div class="glass" style="padding:18px;"><p class="font-display" style="font-size:16px;margin:0 0 6px;">💼 Caisse du groupe musical</p><p style="font-size:13px;color:var(--muted);margin:0 0 8px;">Cette section n'est pas encore activée sur le serveur.</p><p style="font-size:12px;color:var(--muted2);margin:0;">Exécute le fichier <b>mus-caisse.sql</b> dans Supabase (SQL Editor), puis rouvre cette page.</p></div>`;
+  if(!state.musData.caisseReady) return `<div class="glass" style="padding:18px;"><p class="font-display" style="font-size:16px;margin:0 0 6px;">💼 Caisse — ${esc(musLabel())}</p><p style="font-size:13px;color:var(--muted);margin:0 0 8px;">Cette section n'est pas encore activée sur le serveur.</p><p style="font-size:12px;color:var(--muted2);margin:0;">Exécute le fichier <b>mus-caisse.sql</b> dans Supabase (SQL Editor), puis rouvre cette page.</p></div>`;
   const S = musCaisseSums(yr), T = musCaisseSums("");
   const stat = (l,v,e,col) => `<div class="glass" style="flex:1;padding:10px 12px;min-width:0;"><div style="font-size:11px;color:var(--muted);">${l}</div><div class="font-display" style="font-size:16px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${col?"color:"+col+";":""}">${v}</div>${e?`<div style="font-size:11px;color:var(--muted2);margin-top:2px;">${e}</div>`:""}</div>`;
   const nav = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;"><button class="glass" onclick="musYearShift(-1)" style="width:44px;height:44px;border:none;font-size:20px;">‹</button><div class="font-display" style="flex:1;text-align:center;font-size:18px;">${yr}</div><button class="glass" onclick="musYearShift(1)" style="width:44px;height:44px;border:none;font-size:20px;">›</button></div>`;
@@ -2371,7 +2383,7 @@ async function saveMusCaisse(){
   if(!(amount > 0) || !nature){ state.mus.err = (f.kind==="depense" ? "Indique la nature de la dépense" : "Indique la nature de l'entrée") + " et un montant supérieur à 0."; render(); return; }
   await musRun(async()=>{
     if(f.editId) await sb(`mus_caisse?id=eq.${f.editId}`, { method:"PATCH", body: JSON.stringify({ amount, nature, note, op_date:date }) });
-    else await sb("mus_caisse", { method:"POST", body: JSON.stringify([{ kind:f.kind, amount, nature, note, op_date:date, created_by: state.session.name }]) });
+    else await sb("mus_caisse", { method:"POST", body: JSON.stringify([{ kind:f.kind, amount, nature, note, op_date:date, created_by: state.session.name, ...musDeptExtra() }]) });
   });
 }
 async function delMusCaisse(id){ if(!confirm("Supprimer cette opération ?")) return; await musRun(()=>sb(`mus_caisse?id=eq.${id}`, { method:"DELETE" })); }
@@ -2403,13 +2415,13 @@ function renderMusBilan(){
     rows.forEach(r=>{ const d = String(r.op_date||"").slice(0,10); if(d.slice(0,4)!==String(yr)) return; const i = +d.slice(5,7)-1; if(r.kind==="entree") ent[i] += (+r.amount||0); else dep[i] += (+r.amount||0); });
     c3 = musBarsChart("Caisse : entrées et dépenses par mois", [{name:"Entrées", color:"#0F7B4D", values:ent},{name:"Dépenses", color:"#E2574C", values:dep}], MUS_MONTHS);
   }
-  const bk = `<div class="glass" style="padding:14px;margin-bottom:12px;"><div class="font-display" style="font-size:14px;margin-bottom:4px;">💾 Sauvegarde du groupe musical</div><p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Toutes les années : montants par membre, cotisations, peines et joies, participations et caisse.</p><div style="display:flex;gap:8px;"><button onclick="musBackupExcel()" style="flex:1;border:none;border-radius:14px;padding:12px;font-size:13px;font-weight:700;background:var(--inputbg);">📊 Excel</button><button onclick="musBackupJson()" style="flex:1;border:none;border-radius:14px;padding:12px;font-size:13px;font-weight:700;background:var(--inputbg);">🗄 Fichier de secours</button></div><p style="font-size:11px;color:var(--muted2);margin:8px 0 0;">Excel : pour lire et imprimer. Fichier de secours (.json) : copie complète des données, à garder en lieu sûr.</p></div>`;
+  const bk = `<div class="glass" style="padding:14px;margin-bottom:12px;"><div class="font-display" style="font-size:14px;margin-bottom:4px;">💾 Sauvegarde — ${esc(musLabel())}</div><p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Toutes les années : montants par membre, cotisations, peines et joies, participations et caisse.</p><div style="display:flex;gap:8px;"><button onclick="musBackupExcel()" style="flex:1;border:none;border-radius:14px;padding:12px;font-size:13px;font-weight:700;background:var(--inputbg);">📊 Excel</button><button onclick="musBackupJson()" style="flex:1;border:none;border-radius:14px;padding:12px;font-size:13px;font-weight:700;background:var(--inputbg);">🗄 Fichier de secours</button></div><p style="font-size:11px;color:var(--muted2);margin:8px 0 0;">Excel : pour lire et imprimer. Fichier de secours (.json) : copie complète des données, à garder en lieu sûr.</p></div>`;
   return nav + c1 + pjBox + c3 + bk;
 }
 function musBackupData(){
   const d = state.musData, ms = musMembers();
   return {
-    groupe:"Groupe musical", date:exportDate(), par:(state.session&&state.session.name)||"",
+    groupe: musLabel(), date:exportDate(), par:(state.session&&state.session.name)||"",
     membres: ms.map(m=>({ id:m.id, nom:String(m.name||"").trim(), montant_mensuel:musAmountOf(m.id) })),
     cotisations: d.payments, peines_et_joies: d.cases, participations: d.casePay,
     caisse: d.caisseReady ? d.caisse : [], reglages: d.config
@@ -2421,7 +2433,7 @@ function musBackupExcel(){
   const sum = (arr,f)=>arr.reduce((t,x)=>t+(+f(x)||0),0);
   const cot = sum(d.payments,p=>p.amount), pj = sum(d.casePay,p=>p.amount);
   const ce = d.caisseReady ? sum(d.caisse.filter(r=>r.kind==="entree"),r=>r.amount) : 0, cd = d.caisseReady ? sum(d.caisse.filter(r=>r.kind==="depense"),r=>r.amount) : 0;
-  const resume = [["Sauvegarde du groupe musical", ""],["Date", fmtDateFr(exportDate())],["Éditée par", (state.session&&state.session.name)||""],["Nombre de membres", ms.length],["Total des cotisations (FCFA)", cot],["Total peines et joies collecté (FCFA)", pj],["Entrées manuelles de la caisse (FCFA)", ce],["Dépenses de la caisse (FCFA)", cd],["Solde en caisse (FCFA)", cot + ce - cd]];
+  const resume = [["Sauvegarde — " + musLabel(), ""],["Date", fmtDateFr(exportDate())],["Éditée par", (state.session&&state.session.name)||""],["Nombre de membres", ms.length],["Total des cotisations (FCFA)", cot],["Total peines et joies collecté (FCFA)", pj],["Entrées manuelles de la caisse (FCFA)", ce],["Dépenses de la caisse (FCFA)", cd],["Solde en caisse (FCFA)", cot + ce - cd]];
   const mem = [["Membre","Cotisation mensuelle (FCFA)"]].concat(ms.map(m=>[String(m.name||"").trim(), musAmountOf(m.id)]));
   const pay = [["Date de versement","Membre","Mois concerné","Montant (FCFA)","Note","Enregistré par"]].concat(d.payments.slice().sort((a,b)=>String(a.paid_on).localeCompare(String(b.paid_on))).map(p=>[fmtDateFr(String(p.paid_on).slice(0,10)), musMemberName(p.member_id), ymLabel(p.month), +p.amount, p.note||"", p.created_by||""]));
   const cas = [["Date","Type","Titre","Concerné","Total collecté (FCFA)"]].concat(d.cases.slice().sort((a,b)=>String(a.case_date).localeCompare(String(b.case_date))).map(c=>[fmtDateFr(String(c.case_date).slice(0,10)), (MUS_KINDS[c.kind]||MUS_KINDS.peine).label, c.title||"", c.beneficiary_id ? musMemberName(c.beneficiary_id) : "", musCaseTotals(c.id).total]));
@@ -2429,11 +2441,11 @@ function musBackupExcel(){
   const par = [["Date du cas","Cas","Membre","Montant (FCFA)","Date de versement","Note"]].concat(d.casePay.map(p=>{ const c = caseById.get(String(p.case_id)) || {}; return [fmtDateFr(String(c.case_date||"").slice(0,10)), c.title||"", musMemberName(p.member_id), +p.amount, fmtDateFr(String(p.paid_on||"").slice(0,10)), p.note||""]; }));
   const sheets = [{name:"Résumé", rows:resume},{name:"Membres", rows:mem},{name:"Cotisations", rows:pay},{name:"Peines et joies", rows:cas},{name:"Participations", rows:par}];
   if(d.caisseReady) sheets.push({name:"Caisse", rows:[["Date","Type","Nature","Montant (FCFA)","Détail","Enregistré par"]].concat(d.caisse.slice().sort((a,b)=>String(a.op_date).localeCompare(String(b.op_date))).map(r=>[fmtDateFr(String(r.op_date).slice(0,10)), r.kind==="entree"?"Entrée":"Dépense", r.nature||"", +r.amount, r.note||"", r.created_by||""]))});
-  downloadBlob(buildXlsx(sheets), "sauvegarde-groupe-musical-" + exportDate() + ".xlsx");
+  downloadBlob(buildXlsx(sheets), "sauvegarde-" + musSlug() + "-" + exportDate() + ".xlsx");
 }
 function musBackupJson(){
   if(!state.musData.loaded){ alert("Les données ne sont pas encore chargées."); return; }
-  downloadBlob(new Blob([JSON.stringify(musBackupData(), null, 1)], { type:"application/json" }), "sauvegarde-groupe-musical-" + exportDate() + ".json");
+  downloadBlob(new Blob([JSON.stringify(musBackupData(), null, 1)], { type:"application/json" }), "sauvegarde-" + musSlug() + "-" + exportDate() + ".json");
 }
 // ----- Fenêtres (paiement, cas, participation) -----
 function renderMusModal(){
@@ -2490,13 +2502,13 @@ function renderMusModal(){
 }
 function renderMusHome(){
   const h = state.mus;
-  const back = `<button onclick="closeMus()" style="background:none;border:none;color:var(--muted);font-size:13px;margin-bottom:16px;padding:0;">← Membres du groupe musical</button>`;
+  const back = `<button onclick="closeMus()" style="background:none;border:none;color:var(--muted);font-size:13px;margin-bottom:16px;padding:0;">← ${esc(musLabel())}</button>`;
   if(!state.musData.loaded) return back + `<div class="glass" style="padding:18px;"><p class="font-display" style="font-size:16px;margin:0 0 6px;">💰 Cotisations, peines et joies</p><p style="font-size:13px;color:var(--muted);margin:0;">Chargement…</p></div>`;
   if(!state.musData.ready) return back + `<div class="glass" style="padding:18px;"><p class="font-display" style="font-size:16px;margin:0 0 6px;">💰 Cotisations, peines et joies</p><p style="font-size:13px;color:var(--muted);margin:0 0 8px;">Cette section n'est pas encore activée sur le serveur.</p><p style="font-size:12px;color:var(--muted2);margin:0;">Lance le fichier <b>cotisations-mus.sql</b> dans Supabase (projet zika-database), puis recharge l'appli.</p></div>`;
   const seg = (v,l)=>`<button onclick="setMusTab('${v}')" style="flex:0 0 auto;white-space:nowrap;border:none;border-radius:12px;padding:10px 12px;font-size:12px;font-weight:700;${h.tab===v?"background:#fff;color:#16112A;box-shadow:0 2px 8px rgba(43,30,90,0.12);":"background:transparent;color:var(--muted);"}">${l}</button>`;
   const tabs = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:14px;overflow-x:auto;">${seg("cot","Mois")}${seg("an","Année")}${seg("pj","Peines et joies")}${seg("caisse","Caisse")}${seg("bilan","Bilan")}${seg("cfg","Réglages")}</div>`;
   const body = h.tab==="an" ? renderMusYear() : h.tab==="pj" ? renderMusPJ() : h.tab==="caisse" ? renderMusCaisse() : h.tab==="bilan" ? renderMusBilan() : h.tab==="cfg" ? renderMusConfig() : renderMusMonth();
-  return back + `<div class="font-display" style="font-size:17px;margin-bottom:10px;">💰 Groupe musical — Cotisations, peines et joies</div><button onclick="openNewMember('${musDeptId()}')" style="width:100%;margin-bottom:12px;border:none;border-radius:14px;padding:12px;font-size:13px;font-weight:700;background:var(--inputbg);color:var(--text,inherit);">➕ Ajouter un membre au groupe musical</button>` + tabs + body;
+  return back + `<div class="font-display" style="font-size:17px;margin-bottom:10px;">💰 ${esc(musLabel())} — Cotisations, peines et joies</div><button onclick="openNewMember('${musDeptId()}')" style="width:100%;margin-bottom:12px;border:none;border-radius:14px;padding:12px;font-size:13px;font-weight:700;background:var(--inputbg);color:var(--text,inherit);">➕ Ajouter un membre</button>` + tabs + body;
 }
 
 
@@ -3109,6 +3121,7 @@ const DEPT_SVG = {
   jadci: '<path d="M12 3c3.5 2 5 5.5 5 9l-2 3H9l-2-3c0-3.5 1.5-7 5-9z"/><circle cx="12" cy="10" r="1.6"/><path d="M9 15l-2.5 3M15 15l2.5 3M12 17v4"/>',
   mus: '<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>',
   conseil: '<path d="M4 8l4 4 4-6 4 6 4-4-2 11H6L4 8z"/>',
+  amis: '<path d="M12 3v18M6.5 8.5h11"/><path d="M12 21c-4-2.5-6.5-5.2-6.5-8a3.2 3.2 0 0 1 6.5-1 3.2 3.2 0 0 1 6.5 1c0 2.8-2.5 5.5-6.5 8z" opacity=".0"/>',
   autre: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>'
 };
 const DEPT_IMG = { jadci:"data:image/jpeg;base64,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", aoc:"data:image/jpeg;base64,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" };
@@ -3120,13 +3133,14 @@ function deptTheme(name){
   const k = personKey(name);
   let kind = "autre";
   if(k==="hac") kind = "hac"; else if(k==="aoc") kind = "aoc"; else if(k==="jadci") kind = "jadci"; else if(k==="conseil") kind = "conseil";
-  else if(/musi|chorale|louange|orchestre/.test(k)) kind = "mus";
+  else if(/amis de jesus/.test(k)) kind = "amis"; else if(/musi|chorale|louange|orchestre/.test(k)) kind = "mus";
   const T = {
     hac:{ bg:"#E1F5EE", fg:"#0F6E56", title:"#04342C", accent:"#1D9E75", sub:"Hommes" },
     aoc:{ bg:"#FAECE7", fg:"#993C1D", title:"#4A1B0C", accent:"#D85A30", sub:"Femmes" },
     jadci:{ bg:"#FAEEDA", fg:"#854F0B", title:"#412402", accent:"#BA7517", sub:"Jeunesse" },
     mus:{ bg:"#EEEDFE", fg:"#534AB7", title:"#26215C", accent:"#7F77DD", sub:"Louange" },
     conseil:{ bg:"#E6F1FB", fg:"#185FA5", title:"#042C53", accent:"#378ADD", sub:"Direction de l'église" },
+    amis:{ bg:"#FBEAF0", fg:"#993556", title:"#4B1528", accent:"#D4537E", sub:"Les amis de Jésus-Christ" },
     autre:{ bg:"#F1EEF8", fg:"#6B6485", title:"#241E38", accent:"#948EB0", sub:"" }
   }[kind];
   return Object.assign({ kind }, T);
