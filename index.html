@@ -2552,28 +2552,57 @@ function rubriqueStats(){
   });
   return { rows, total: uniqueMembers().length, multi, combos: Array.from(combos.entries()).sort((a,b)=>b[1]-a[1]) };
 }
+function toggleAdminTool(k){ state.adminTool = state.adminTool === k ? null : k; render(); }
+function adminLayout(html){
+  const MARK = '<div style="margin-bottom:20px;">';
+  const pieces = html.split(MARK);
+  const head = pieces.shift();
+  if(pieces.length !== 10 && pieces.length !== 11) return html;
+  const secs = pieces.map(x=>({ title: ((x.match(/<h2[^>]*>([^<]*)/)||[])[1]||"").replace(/\s+/g," ").trim(), html: MARK + x }));
+  const by = t => secs.find(x=>x.title.startsWith(t));
+  const bul = secs.find(x=>!x.title);
+  const need = ["Effectif par rubrique","Lieux d'habitation","Situation matrimoniale","Personnes regroupées","Fiches incomplètes","Présence au culte","Sauvegarde","Notifications"].map(by);
+  if(!bul || need.some(x=>!x)) return html;
+  const g = genderStats();
+  const kp = (l,v,c,sub) => `<div class="glass" style="flex:1;padding:12px;min-width:0;"><p style="font-size:11px;color:var(--muted);margin:0;">${l}</p><p class="font-display" style="font-size:24px;margin:2px 0 0;color:${c};">${v}</p>${sub ? `<p style="font-size:11px;color:var(--muted2);margin:1px 0 0;">${sub}</p>` : ""}</div>`;
+  const key = `${MARK}<h2 class="font-display" style="font-size:13px;color:var(--muted);margin:0 0 8px;">Chiffres clés</h2>
+    <div style="display:flex;gap:8px;margin-bottom:10px;">${kp("Membres", g.total, "#B8890A", "")}${kp("Hommes", g.men, "#185FA5", g.menPct + " %")}${kp("Femmes", g.women, "#993556", g.womenPct + " %")}</div>
+    <div style="display:flex;height:12px;border-radius:8px;overflow:hidden;background:var(--inputbg);"><div style="width:${g.menPct}%;background:linear-gradient(90deg,var(--blue),var(--teal));"></div><div style="width:${g.womenPct}%;background:linear-gradient(90deg,var(--coral),var(--violet));"></div></div>
+    <p style="font-size:11px;color:var(--muted2);margin:8px 0 0;">Membres uniques, toutes rubriques confondues.${g.unknown>0 ? " " + g.unknown + " sans sexe précisé." : ""}</p></div>`;
+  const nInc = incompleteMembers().length;
+  const tools = [
+    { k:"inc", t:"Fiches incomplètes", s: nInc ? "Compléter ou supprimer" : "Tout est à jour", i:"👤", c:"#993C1D", bg:"#FAECE7", badge:nInc, sec:by("Fiches incomplètes") },
+    { k:"grp", t:"Personnes regroupées", s:"Lier deux noms", i:"🔗", c:"#534AB7", bg:"#EEEDFE", sec:by("Personnes regroupées") },
+    { k:"att", t:"Présence au culte", s:"Dimanche", i:"📅", c:"#0F6E56", bg:"#E1F5EE", sec:by("Présence au culte") },
+    { k:"bak", t:"Sauvegarde", s:"Exporter (Excel)", i:"💾", c:"#185FA5", bg:"#E6F1FB", sec:by("Sauvegarde") },
+    { k:"ntf", t:"Notifications", s:"Alertes sur les téléphones", i:"🔔", c:"#854F0B", bg:"#FAEEDA", sec:by("Notifications"), wide:true }
+  ];
+  const grid = tools.map(x=>`<button onclick="toggleAdminTool('${x.k}')" style="${x.wide ? "grid-column:1 / span 2;" : ""}text-align:left;border:${state.adminTool===x.k ? "2px solid " + x.c : "2px solid transparent"};border-radius:16px;padding:11px;background:${x.bg};color:${x.c};"><div style="display:flex;justify-content:space-between;align-items:center;"><span style="font-size:20px;">${x.i}</span>${x.badge ? `<span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:20px;background:rgba(255,255,255,.7);">${x.badge}</span>` : `<span style="font-size:14px;opacity:.7;">${state.adminTool===x.k ? "▾" : "›"}</span>`}</div><p class="font-display" style="margin:6px 0 0;font-size:13px;">${x.t}</p><p style="margin:1px 0 0;font-size:11px;opacity:.85;">${x.s}</p></button>`).join("");
+  const openT = tools.find(x=>x.k===state.adminTool);
+  const toolsBlock = `${MARK}<h2 class="font-display" style="font-size:13px;color:var(--muted);margin:0 0 8px;">Outils</h2><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">${grid}</div>${openT ? `<div style="margin-top:14px;">${openT.sec.html}</div>` : ""}</div>`;
+  const mgmt = by("Rubriques");
+  return head + bul.html + key + by("Effectif par rubrique").html + by("Lieux d'habitation").html + by("Situation matrimoniale").html + toolsBlock + (mgmt ? mgmt.html : "");
+}
 function renderRubriqueStats(){
   const { rows, total, multi, combos } = rubriqueStats();
   const shown = rows.filter(r=>r.count>0 || r.counted);
   if(!shown.length) return `<div class="glass" style="padding:16px;"><p style="font-size:14px;color:var(--muted);margin:0;">Aucun membre enregistré.</p></div>`;
   const mx = Math.max(1, ...shown.map(r=>r.count));
   const rowsHtml = shown.map(r=>{
-    const share = total && r.counted ? Math.round(r.count/total*100) : null;
-    const tap = r.counted && r.count > 0 ? ` onclick='goSearch("dept", ${attrJs(r.dept.id)})' style="cursor:pointer;padding:12px 14px;"` : ` style="padding:12px 14px;"`;
-    return `<div class="ledger-row"${tap}>
-      <div style="display:flex;align-items:baseline;gap:8px;">
-        <span style="flex:1;font-size:14px;font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.dept.name)}${r.counted && r.count>0 ? ' <span style="color:var(--muted2);font-weight:400;">›</span>' : ""}</span>
-        <span class="font-display" style="font-size:20px;">${r.count}</span>
-        <span style="font-size:11px;color:var(--muted2);min-width:34px;text-align:right;">${share===null ? "" : share + " %"}</span>
-      </div>
-      <div style="height:8px;border-radius:99px;background:var(--inputbg);overflow:hidden;margin:7px 0 5px;"><div style="height:100%;width:${r.count/mx*100}%;background:linear-gradient(90deg,var(--gold),var(--gold2));border-radius:99px;"></div></div>
-      <div style="display:flex;gap:12px;font-size:11px;color:var(--muted);"><span style="color:var(--blue);">${r.men} H</span><span style="color:var(--coral);">${r.women} F</span>${r.other?`<span>${r.other} non précisé</span>`:""}${r.counted ? "" : `<span style="margin-left:auto;color:var(--muted2);">non comptée dans le total</span>`}</div>
+    const t = deptTheme(r.dept.name), share = total && r.counted ? Math.round(r.count/total*100) : null;
+    const tapOk = r.counted && r.count > 0;
+    const tap = tapOk ? ` onclick='goSearch("dept", ${attrJs(r.dept.id)})'` : "";
+    return `<div${tap} style="border-radius:18px;padding:11px;background:${t.bg};${tapOk ? "cursor:pointer;" : ""}">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;"><div style="width:36px;height:36px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.6);color:${t.fg};flex-shrink:0;">${deptSvg(t.kind,20)}</div><div style="text-align:right;"><div class="font-display" style="font-size:22px;line-height:1;color:${t.title};">${r.count}</div><div style="font-size:10px;color:${t.fg};margin-top:2px;">${share===null ? (r.counted ? "" : "non comptée") : share + " %"}</div></div></div>
+      <p class="font-display" style="margin:8px 0 0;font-size:13px;color:${t.title};">${esc(r.dept.name)}${tapOk ? " ›" : ""}</p>
+      <div style="height:5px;border-radius:3px;background:rgba(255,255,255,.6);margin-top:7px;"><div style="height:5px;border-radius:3px;width:${Math.max(4, r.count/mx*100)}%;background:${t.accent};"></div></div>
+      <div style="display:flex;gap:8px;margin-top:6px;font-size:11px;"><span style="color:var(--blue);">${r.men} H</span><span style="color:var(--coral);">${r.women} F</span>${r.other ? `<span style="color:${t.fg};">${r.other} non préc.</span>` : ""}</div>
     </div>`;
   }).join("");
   const comboHtml = multi ? `<div style="padding:12px 14px;border-top:1px solid rgba(43,30,90,0.08);"><div style="font-size:12px;font-weight:700;margin-bottom:4px;">${multi} personne${multi>1?"s":""} dans plusieurs rubriques</div><div style="font-size:11px;color:var(--muted2);line-height:1.6;">${combos.map(([k,n])=>esc(k) + " : " + n).join("<br>")}</div></div>` : "";
   return `<div class="glass" style="overflow:hidden;">
     <div style="padding:14px 14px 6px;font-size:12px;color:var(--muted);">Chaque personne est comptée une fois dans chacune de ses rubriques. Total de l'église : <b>${total}</b> personnes (sans doublon). Touche une rubrique pour voir les personnes.</div>
-    ${rowsHtml}${comboHtml}
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:6px 12px 12px;">${rowsHtml}</div>${comboHtml}
   </div>`;
 }
 
@@ -3417,16 +3446,11 @@ function renderMain(){
       ${isMain ? `
       <div style="margin-bottom:20px;">
         <h2 class="font-display" style="font-size:13px;color:var(--muted);margin:0 0 8px;">Rubriques</h2>
-        <div class="glass" style="overflow:hidden;">
-          ${state.departments.length===0 ? `<p style="padding:16px;color:var(--muted);font-size:14px;margin:0;">Aucune rubrique créée.</p>` :
-            state.departments.map(d=>`
-              <div class="ledger-row" style="padding:12px 16px;display:flex;justify-content:space-between;align-items:center;">
-                <span style="font-size:14px;">${esc(d.name)}</span>
-                ${state.confirmDelete?.type==="dept" && state.confirmDelete.id===d.id ?
-                  `<span style="display:flex;gap:8px;font-size:12px;"><button onclick="handleDeleteDept('${d.id}')" style="background:none;border:none;color:var(--coral);font-weight:600;">Confirmer</button><button onclick="state.confirmDelete=null;render();" style="background:none;border:none;color:var(--muted);">Annuler</button></span>` :
-                  `<button onclick="state.confirmDelete={type:'dept',id:'${d.id}'};render();" style="background:none;border:none;color:var(--coral);">🗑</button>`}
-              </div>`).join("")}
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        ${state.departments.length===0 ? `<p style="color:var(--muted);font-size:14px;margin:0;">Aucune rubrique créée.</p>` : state.departments.map(d=>{ const t = deptTheme(d.name), conf = state.confirmDelete?.type==="dept" && state.confirmDelete.id===d.id;
+          return `<div style="border-radius:14px;padding:9px 10px;background:${t.bg};display:flex;align-items:center;justify-content:space-between;gap:6px;"><span style="display:flex;align-items:center;gap:7px;min-width:0;color:${t.title};font-size:13px;font-weight:700;"><span style="color:${t.fg};display:flex;flex-shrink:0;">${deptSvg(t.kind,14)}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(d.name)}</span></span>${conf ? `<span style="display:flex;gap:6px;font-size:11px;flex-shrink:0;"><button onclick="handleDeleteDept('${d.id}')" style="background:none;border:none;color:var(--coral);font-weight:700;">Oui</button><button onclick="state.confirmDelete=null;render();" style="background:none;border:none;color:${t.fg};">Non</button></span>` : `<button onclick="state.confirmDelete={type:'dept',id:'${d.id}'};render();" style="background:rgba(255,255,255,.65);border:none;border-radius:9px;width:28px;height:28px;color:var(--coral);flex-shrink:0;">🗑</button>`}</div>`; }).join("")}
         </div>
+      </div>
       </div>
       <div>
         <h2 class="font-display" style="font-size:13px;color:var(--muted);margin:0 0 8px;">Administrateurs</h2>
@@ -3445,6 +3469,7 @@ function renderMain(){
       </div>
       ` : ""}
     `;
+    body = adminLayout(body);
   }
 
   app.innerHTML = `
