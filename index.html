@@ -299,11 +299,25 @@ function describeChange(path, opts){
   }
   return null;
 }
+// Journal et notifications protégés : les actions sur les cotisations (HAC, groupe musical, Amis…) ne sont lisibles que par les administrateurs autorisés
+const SEC_TAG = /^⟦(hac|mus|amis)⟧/;
+function logSecOfPath(path){ const t = String(path||"").split("?")[0]; if(t.startsWith("hac_")) return "hac"; if(t.startsWith("mus_")) return musSec(); return ""; }
+function logSecOfText(text){
+  const x = String(text||""), m = x.match(SEC_TAG); if(m) return m[1];
+  const kw = /(cotisation|cas de (peine|joie)|participation à un cas|cas HAC|réglages|caisse|entrée|dépense|opération)/i.test(x);
+  if(kw && /\bHAC\b/.test(x)) return "hac";
+  for(const d of state.departments){ if(musDeptIds().includes(d.id) && x.includes("« " + d.name + " »")) return /amis de jesus/.test(personKey(d.name)) ? "amis" : "mus"; }
+  if(kw && /groupe musical/i.test(x)) return "mus";
+  return "";
+}
+function logTextClean(text){ return String(text||"").replace(SEC_TAG, ""); }
 function notifyChange(path, opts){
   const what = describeChange(path, opts || {});
   if(!what) return;
-  ntfySend(`${state.session.name} ${what}`);
-  logAction(what);
+  const sec = logSecOfPath(path);
+  // Les notifications arrivent sur tous les téléphones abonnés : aucune pour le principal, message neutre pour les autres
+  if(state.session.role !== "main") ntfySend("Nouvelle activité dans le Journal.");
+  logAction(sec ? "⟦" + sec + "⟧" + what : what);
 }
 // Trace explicite dans le Journal : qui a fait quoi, et quand
 function logAction(what){
@@ -3014,8 +3028,10 @@ function computeActivity(){
   let firstLog = null;
   for(const l of (state.journalLogs||[])){
     if(!l.created_at) continue;
-    items.push({ id:`log_${l.id}`, at:l.created_at, isEdit:false, kind:"log", by:l.admin_name, text:l.action });
     if(!firstLog || l.created_at < firstLog) firstLog = l.created_at;
+    const lsec = logSecOfText(l.action);
+    if(lsec && !canCotis(lsec)) continue;
+    items.push({ id:`log_${l.id}`, at:l.created_at, isEdit:false, kind:"log", by:l.admin_name, text:logTextClean(l.action) });
   }
   // Anciennes actions (avant le journal explicite) : reconstituées à partir des fiches
   for(const m of state.members){
@@ -3027,6 +3043,8 @@ function computeActivity(){
     if(c.created_at) items.push({ id:`conn_${c.id}`, at:c.created_at, isEdit:false, kind:"login", by:c.admin_name, text:"s'est connecté(e) à l'application" });
   }
   items.sort((a,b)=> new Date(b.at)-new Date(a.at));
+  // Confidentialité : un administrateur ne voit que ses propres actions ; seul l'administrateur principal voit tout
+  if(!state.session || state.session.role !== "main"){ const me = String(state.session ? state.session.name : "").trim(); return items.filter(x=>String(x.by||"").trim() === me); }
   return items;
 }
 
