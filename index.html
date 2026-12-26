@@ -4534,7 +4534,8 @@ function renderProgramme(){
     }
     if(!r.special) lastSp = null;
     const st = PROG_STATUS[row.status] && row.status !== "prevu" ? ` · ${PROG_STATUS[row.status]}` : "";
-    const cell = role => { const v = String(row[role]||"").trim(); const t = role === "predication" ? String(row.theme||"").trim() : ""; return `<td style="padding:8px;border-top:1px solid var(--border);vertical-align:middle;">${v ? `<span style="font-weight:700;white-space:nowrap;">${esc(v)}</span>` : empty}${t ? `<span style="display:block;font-size:10.5px;font-style:italic;color:#993556;margin-top:2px;max-width:150px;line-height:1.25;">« ${esc(t)} »</span>` : ""}</td>`; };
+    const red = r.kind === "dimanche" ? "color:#D32F2F;" : "";
+    const cell = role => { const v = String(row[role]||"").trim(); const t = role === "predication" ? String(row.theme||"").trim() : ""; return `<td style="padding:8px;border-top:1px solid var(--border);vertical-align:middle;">${v ? `<span style="font-weight:700;white-space:nowrap;${red}">${esc(v)}</span>` : empty}${t ? `<span style="display:block;font-size:10.5px;font-style:italic;color:#993556;margin-top:2px;max-width:150px;line-height:1.25;">« ${esc(t)} »</span>` : ""}</td>`; };
     const nature = r.special ? r.special.name : ({0:"Culte de louange et adoration", 2:"Enseignement et édification", 4:"Évangélisation et prière pour les malades"}[dow] || "");
     const natureCell = `<td style="padding:8px;border-top:1px solid var(--border);vertical-align:middle;min-width:120px;max-width:150px;line-height:1.3;">${esc(nature)}</td>`;
     const cene = r.kind === "dimanche" ? cell("cene") : `<td style="padding:8px;border-top:1px solid var(--border);color:var(--muted2);opacity:.6;">—</td>`;
@@ -4542,7 +4543,7 @@ function renderProgramme(){
     const allDone = assigned.length && assigned.every(x=>reminded.includes(x.k));
     const dl = daysUntil(r.date);
     const ic = allDone ? `<span style="color:#0F6E56;font-size:16px;">✔</span>` : (assigned.length && dl >= 0 && dl <= 1 && row.status !== "annule") ? `<span style="font-size:16px;">🔔</span>` : `<span style="color:var(--muted2);">—</span>`;
-    body += `<tr${edit ? ` onclick="openProgCulte('${r.date}')" style="cursor:pointer;"` : ""}><td style="padding:8px;border-top:1px solid var(--border);border-left:3px solid ${col};white-space:nowrap;${r.special ? "background:#FBEAF0;" : ""}"><b>${PROG_DAYS[dow].slice(0,3)} ${dnum}</b><span style="display:block;font-size:10px;color:var(--muted);">${r.special ? "Soir" : PROG_DAYS[dow]}${st}</span></td>${natureCell}${cell("direction")}${cene}${cell("predication")}<td style="padding:8px;border-top:1px solid var(--border);text-align:center;">${ic}</td></tr>`;
+    body += `<tr${edit ? ` onclick="openProgCulte('${r.date}')" style="cursor:pointer;"` : ""}><td style="padding:8px;border-top:1px solid var(--border);border-left:3px solid ${col};white-space:nowrap;${r.special ? "background:#FBEAF0;" : ""}"><b style="${red}">${PROG_DAYS[dow].slice(0,3)} ${dnum}</b><span style="display:block;font-size:10px;color:var(--muted);${red}">${r.special ? "Soir" : PROG_DAYS[dow]}${st}</span></td>${natureCell}${cell("direction")}${cene}${cell("predication")}<td style="padding:8px;border-top:1px solid var(--border);text-align:center;">${ic}</td></tr>`;
   });
   const table = `<div class="glass" style="overflow-x:auto;padding:0;"><table style="border-collapse:collapse;width:100%;min-width:560px;font-size:12px;"><thead><tr>${th("Culte")}${th("Nature")}${th("Direction")}${th("Sainte cène")}${th("Prédication")}${th("Rappel")}</tr></thead><tbody>${body}</tbody></table></div>`;
   let remBox = "";
