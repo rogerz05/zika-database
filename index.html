@@ -209,6 +209,7 @@ function describeChange(path, opts){
     if(method === "DELETE"){ const p = id ? state.musData.payments.find(x=>String(x.id)===String(id)) : null; return "a supprimé une cotisation de « " + musLabel() + " »" + (p ? " de " + q(musMemberName(p.member_id)) + " (" + ymLabel(p.month) + ")" : ""); }
     return null;
   }
+  if(table === "prog_chrono") return "a modifié le chronogramme des cultes";
   if(table === "prog_special"){
     if(method === "POST") return `a créé le programme spécial « ${body && body.name ? body.name : ""} »`;
     if(method === "DELETE") return "a supprimé un programme spécial";
@@ -526,7 +527,7 @@ function startPolling(){
         }
       }
       state.notifiedIds = new Set(activity.map(a=>a.id));
-      const modalOpen = state.panel || state.eventPanel || state.adminPanel || state.detailMember || state.activityPanel || state.typesPanel || state.announceId || state.hac.modal || state.mus.modal || state.bul.open || state.prog.modal;
+      const modalOpen = state.panel || state.eventPanel || state.adminPanel || state.detailMember || state.activityPanel || state.typesPanel || state.announceId || state.hac.modal || state.mus.modal || state.bul.open || state.prog.modal || state.chronoForm;
       if(!modalOpen) render();
     } catch(e){}
   }, 20000);
@@ -4060,7 +4061,7 @@ function renderActivityModal(){
   `;
 }
 
-function setActView(v){ state.actView = v; render(); }
+function setActView(v){ state.actView = v; state.chronoForm = null; if(v === "chrono") chronoLoad(); render(); }
 function setActYear(y){ state.actYear = y; render(); }
 function actYears(){
   const set = new Set();
@@ -4482,6 +4483,53 @@ async function saveProgCulte(){
   } catch(e){ state.prog.err = "L'enregistrement a échoué. Vérifie ta connexion et réessaie."; }
   render();
 }
+// ---------------- CHRONOGRAMME DES CULTES ----------------
+const CHRONO_DAYS = [["dimanche","Dimanche","Culte de louange et adoration","#D32F2F"],["mardi","Mardi","Enseignement et édification","#0F6E56"],["jeudi","Jeudi","Évangélisation et prière pour les malades","#534AB7"]];
+const CHRONO_DEF = {
+  dimanche:[["07h – 08h","Prière, louange et adoration"],["08h – 09h","Sainte cène, adoration, dîmes, offrandes et annonces"],["09h – 10h15","Prédication et prières"],["10h15 – 10h30","Prière finale"]],
+  mardi:[["18h30 – 19h00","Prière d'introduction et d'ordre général"],["19h00 – 19h45","Prédication et prières"],["19h45 – 19h55","Annonces et offrandes"],["19h55 – 20h00","Prière finale et fin du culte"]],
+  jeudi:[["18h30 – 18h40","Prière d'introduction et d'ordre général"],["18h40 – 19h15","Chants d'évangélisation et témoignages"],["19h15 – 19h50","Prédication, prière pour les nouvelles âmes et les malades"],["19h50 – 20h00","Offrandes, annonces et prière de fin"]]
+};
+function chronoSteps(k){ const d = (state.chronoData||{})[k]; return d || CHRONO_DEF[k]; }
+async function chronoLoad(){
+  state.chronoData = state.chronoData || {};
+  try { const rows = await sb("prog_chrono?select=*"); rows.forEach(r=>{ try { state.chronoData[r.kind] = JSON.parse(r.steps); } catch(e){} }); render(); } catch(e){}
+}
+function chronoEdit(k){ if(!canProg()) return; state.chronoForm = { kind:k, rows:chronoSteps(k).map(x=>x.slice()), err:"" }; render(); }
+function chronoSync(){ const f = state.chronoForm; if(!f) return; f.rows = f.rows.map((x,i)=>[0,1].map(j=>{ const e = document.getElementById("ch-"+i+"-"+j); return e ? e.value : x[j]; })); }
+function chronoAdd(){ chronoSync(); state.chronoForm.rows.push(["",""]); render(); }
+function chronoDel(i){ chronoSync(); state.chronoForm.rows.splice(i,1); render(); }
+function chronoCancel(){ state.chronoForm = null; render(); }
+async function chronoSave(){
+  if(!canProg()) return;
+  chronoSync(); const f = state.chronoForm;
+  const rows = f.rows.map(x=>[x[0].trim(), x[1].trim()]).filter(x=>x[0]||x[1]);
+  try {
+    await sb("prog_chrono?on_conflict=kind", { method:"POST", prefer:"resolution=merge-duplicates,return=representation", body: JSON.stringify([{ kind:f.kind, steps:JSON.stringify(rows), updated_by:state.session.name }]) });
+    state.chronoData = state.chronoData || {}; state.chronoData[f.kind] = rows; state.chronoForm = null;
+  } catch(e){ f.err = "Enregistrement impossible. Vérifie que chronogramme.sql a été lancé dans Supabase."; }
+  render();
+}
+function chronoShare(){
+  const txt = CHRONO_DAYS.map(d=>"*" + d[1] + " — " + d[2] + "*\n" + chronoSteps(d[0]).map(x=>x[0] + " : " + x[1]).join("\n")).join("\n\n");
+  window.open("https://wa.me/?text=" + encodeURIComponent("⏱ Chronogramme des cultes\n\n" + txt), "_blank");
+}
+function renderChrono(){
+  const f = state.chronoForm, edit = canProg(), td = "padding:8px;border-top:1px solid var(--border);";
+  if(f){
+    const d = CHRONO_DAYS.find(x=>x[0]===f.kind);
+    return `<div class="glass" style="padding:12px;"><b>Modifier : ${d[1]}</b>${f.rows.map((x,i)=>`<div style="border-top:1px solid var(--border);padding-top:8px;margin-top:8px;"><div style="display:flex;gap:6px;"><input id="ch-${i}-0" value="${esc(x[0])}" placeholder="Heure" style="flex:1;" /><button onclick="chronoDel(${i})">🗑</button></div><input id="ch-${i}-1" value="${esc(x[1])}" placeholder="Déroulement" style="width:100%;margin-top:6px;" /></div>`).join("")}
+      ${f.err ? `<div style="color:#D32F2F;margin-top:8px;">${esc(f.err)}</div>` : ""}
+      <div style="display:flex;gap:6px;margin-top:12px;flex-wrap:wrap;"><button onclick="chronoAdd()">➕ Étape</button><button onclick="chronoCancel()">Annuler</button><button onclick="chronoSave()"><b>Enregistrer</b></button></div></div>`;
+  }
+  const body = CHRONO_DAYS.map(d=>{
+    const red = d[0]==="dimanche" ? "color:#D32F2F;" : "";
+    return `<tr><td colspan="2" style="background:${d[3]};color:#fff;font-weight:700;padding:8px;">${d[1]} · ${d[2]}${edit ? ` <button onclick="chronoEdit('${d[0]}')" style="float:right;background:rgba(255,255,255,.25);border:none;border-radius:8px;color:#fff;padding:2px 8px;">✏</button>` : ""}</td></tr>` +
+      chronoSteps(d[0]).map(x=>`<tr><td style="${td}white-space:nowrap;font-weight:700;${red}">${esc(x[0])}</td><td style="${td}">${esc(x[1])}</td></tr>`).join("");
+  }).join("");
+  return `<div class="glass" style="overflow-x:auto;padding:0;"><table style="border-collapse:collapse;width:100%;font-size:12px;"><thead><tr><th style="text-align:left;padding:8px;">Heure</th><th style="text-align:left;padding:8px;">Déroulement</th></tr></thead><tbody>${body}</tbody></table></div><button onclick="chronoShare()" style="margin-top:10px;width:100%;padding:10px;border:none;border-radius:12px;background:#25D366;color:#fff;font-weight:700;">Partager sur WhatsApp</button>`;
+}
+
 function renderProgModal(){
   const P = state.prog, f = P.form; if(!f) return "";
   const err = P.err ? `<p style="color:var(--coral);font-size:13px;margin:0 0 10px;">${esc(P.err)}</p>` : "";
@@ -4580,8 +4628,9 @@ function renderActivitesTab(){
   const heading = t => `<h2 class="font-display" style="font-size:13px;color:var(--muted);margin:16px 0 8px;">${t}</h2>`;
   const head = `<div style="display:flex;gap:8px;margin-bottom:12px;"><button class="btn-teal" style="flex:1;" onclick="openNewActivity()">+ Ajouter une activité</button><button onclick="openTypesPanel()" style="background:var(--inputbg);border:none;border-radius:16px;padding:0 16px;font-size:13px;font-weight:700;color:var(--muted);">⚙️ Types</button></div>`;
   const seg = (v,label) => `<button onclick="setActView('${v}')" style="flex:1;border:none;border-radius:12px;padding:10px 4px;font-size:12px;font-weight:700;${state.actView===v?"background:#fff;color:#16112A;box-shadow:0 2px 8px rgba(43,30,90,0.12);":"background:transparent;color:var(--muted);"}">${label}</button>`;
-  const toggle = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:14px;">${seg("list","📋 Liste")}${seg("stats","📊 Stats")}${seg("bilan","📘 Bilan")}${seg("prog","🗓 Programme" + (progPending() ? " (" + progPending() + ")" : ""))}</div>`;
+  const toggle = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:14px;flex-wrap:wrap;">${seg("list","📋 Liste")}${seg("stats","📊 Stats")}${seg("bilan","📘 Bilan")}${seg("prog","🗓 Programme" + (progPending() ? " (" + progPending() + ")" : ""))}${seg("chrono","⏱ Chronogramme")}</div>`;
   if(state.actView === "prog") return toggle + renderProgramme();
+  if(state.actView === "chrono") return toggle + renderChrono();
   if(state.actView === "stats") return head + toggle + renderActivityStats();
   if(state.actView === "bilan") return head + toggle + renderActivityBilan();
   let out = head + toggle + top + chips;
