@@ -526,7 +526,7 @@ function startPolling(){
         }
       }
       state.notifiedIds = new Set(activity.map(a=>a.id));
-      const modalOpen = state.panel || state.eventPanel || state.adminPanel || state.detailMember || state.activityPanel || state.typesPanel || state.announceId || state.hac.modal || state.mus.modal || state.bul.open;
+      const modalOpen = state.panel || state.eventPanel || state.adminPanel || state.detailMember || state.activityPanel || state.typesPanel || state.announceId || state.hac.modal || state.mus.modal || state.bul.open || state.prog.modal;
       if(!modalOpen) render();
     } catch(e){}
   }, 20000);
