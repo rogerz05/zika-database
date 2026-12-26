@@ -209,6 +209,17 @@ function describeChange(path, opts){
     if(method === "DELETE"){ const p = id ? state.musData.payments.find(x=>String(x.id)===String(id)) : null; return "a supprimé une cotisation de « " + musLabel() + " »" + (p ? " de " + q(musMemberName(p.member_id)) + " (" + ymLabel(p.month) + ")" : ""); }
     return null;
   }
+  if(table === "prog_special"){
+    if(method === "POST") return `a créé le programme spécial « ${body && body.name ? body.name : ""} »`;
+    if(method === "DELETE") return "a supprimé un programme spécial";
+    return null;
+  }
+  if(table === "prog_cultes"){
+    if(method === "POST") return (body && body.kind === "special") ? null : `a ajouté un culte au programme (${fmtDateFr(String((body && body.culte_date) || "").slice(0,10))})`;
+    if(method === "PATCH") return (body && body.reminded !== undefined && Object.keys(body).length <= 2) ? "a prévenu un intervenant du programme des cultes" : "a modifié le programme des cultes";
+    if(method === "DELETE") return "a retiré des cultes du programme";
+    return null;
+  }
   if(table === "mus_caisse"){
     if(method === "POST" && body) return body.kind==="depense" ? `a enregistré une dépense de « ${musLabel()} » : ${q(body.nature)} — ${money(body.amount)}` : `a enregistré une entrée de « ${musLabel()} » : ${q(body.nature)} — ${money(body.amount)}`;
     if(method === "PATCH") return "a modifié une opération de la caisse de « " + musLabel() + " »";
@@ -2943,7 +2954,7 @@ async function handleSaveAdmin(){
   if(!name || !code) return;
   state.error = "";
   const ch = id => { const e = document.getElementById(id); return !!(e && e.checked); };
-  const acces = [ch("adm-acc-hac") ? "hac" : "", ch("adm-acc-mus") ? "mus" : "", ch("adm-acc-amis") ? "amis" : ""].filter(Boolean).join(",");
+  const acces = [ch("adm-acc-hac") ? "hac" : "", ch("adm-acc-mus") ? "mus" : "", ch("adm-acc-amis") ? "amis" : "", ch("adm-acc-prog") ? "prog" : ""].filter(Boolean).join(",");
   try {
     if(state.adminPanel === "new"){
       const row = { id:`s_${Date.now()}`, name, code, role:"secondary" };
@@ -3474,7 +3485,7 @@ function renderMain(){
         <h2 class="font-display" style="font-size:13px;color:var(--muted);margin:0 0 8px;">Administrateurs</h2>
         <div class="glass" style="overflow:hidden;margin-bottom:12px;">
           ${state.admins.map(a=>`<div class="ledger-row" style="padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <div style="display:flex;align-items:center;gap:8px;min-width:0;"><span style="color:var(--teal)">✓</span><span style="font-size:14px;">${esc(a.name)}</span> <span style="font-size:11px;color:var(--muted2)">(${a.role==='main'?'principal':'secondaire'})</span>${a.role!=='main' ? `<span style="font-size:11px;color:var(--muted2);">· ${(()=>{ const v = String(a.acces_cotis||"").split(",").filter(Boolean); return v.length ? "accès : " + v.map(x=>x==="hac"?"HAC":x==="amis"?"Amis de Jésus-Christ":"Musical").join(", ") : "aucun accès cotisations"; })()}</span>` : ""}</div>
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;"><span style="color:var(--teal)">✓</span><span style="font-size:14px;">${esc(a.name)}</span> <span style="font-size:11px;color:var(--muted2)">(${a.role==='main'?'principal':'secondaire'})</span>${a.role!=='main' ? `<span style="font-size:11px;color:var(--muted2);">· ${(()=>{ const v = String(a.acces_cotis||"").split(",").filter(Boolean); return v.length ? "accès : " + v.map(x=>x==="hac"?"HAC":x==="amis"?"Amis de Jésus-Christ":x==="prog"?"Programme":"Musical").join(", ") : "aucun accès cotisations"; })()}</span>` : ""}</div>
             <div style="display:flex;gap:10px;flex-shrink:0;">
               <button onclick='openEditAdmin(${JSON.stringify(a).replace(/'/g,"&#39;")})' style="background:none;border:none;color:var(--teal);font-size:12px;font-weight:600;">✏</button>
               ${a.role!=="main" ? (state.confirmDelete?.type==="admin" && state.confirmDelete.id===a.id ?
@@ -3532,6 +3543,7 @@ function renderMain(){
     ${state.hac.modal ? renderHacModal() : ""}
     ${state.mus.modal ? renderMusModal() : ""}
     ${state.photoView ? renderPhotoViewer() : ""}
+    ${state.prog.modal ? renderProgModal() : ""}
     ${state.eventPanel ? renderEventModal() : ""}
     ${state.adminPanel ? renderAdminModal() : ""}
     ${state.detailMember ? renderMemberDetailModal() : ""}
@@ -3979,6 +3991,8 @@ function renderAdminModal(){
               <label style="display:flex;align-items:center;gap:10px;padding:8px 0;font-size:14px;"><input id="adm-acc-hac" type="checkbox" style="width:20px;height:20px;" ${String(f.acces||"").split(",").includes("hac")?"checked":""} /> HAC</label>
               <label style="display:flex;align-items:center;gap:10px;padding:8px 0;font-size:14px;"><input id="adm-acc-mus" type="checkbox" style="width:20px;height:20px;" ${String(f.acces||"").split(",").includes("mus")?"checked":""} /> Groupe musical</label>
               <label style="display:flex;align-items:center;gap:10px;padding:8px 0;font-size:14px;"><input id="adm-acc-amis" type="checkbox" style="width:20px;height:20px;" ${String(f.acces||"").split(",").includes("amis")?"checked":""} /> Les amis de Jésus-Christ</label>
+              <label class="label" style="margin-top:8px;display:block;">Programme des cultes</label>
+              <label style="display:flex;align-items:center;gap:10px;padding:8px 0;font-size:14px;"><input id="adm-acc-prog" type="checkbox" style="width:20px;height:20px;" ${String(f.acces||"").split(",").includes("prog")?"checked":""} /> Peut modifier le programme</label>
               <p style="font-size:11px;color:var(--muted2);margin:4px 0 0;">Décoché = cette section est cachée à cet administrateur. L'administrateur principal y a toujours accès.</p></div>`}
           </div>
         </div>
@@ -4340,8 +4354,206 @@ function renderActivityCard(a, past){
   </div>`;
 }
 
+// ----- Programme des cultes -----
+state.prog = { ym:"", modal:null, form:null, err:"" };
+state.progData = { status:"", cultes:[], specials:[] };
+const PROG_DAYS = ["Dimanche","Lundi","Mardi","Mercredi","Jeudi","Vendredi","Samedi"];
+const PROG_MONTHS = ["janvier","février","mars","avril","mai","juin","juillet","août","septembre","octobre","novembre","décembre"];
+const PROG_COLOR = { dimanche:"#534AB7", mardi:"#1D9E75", jeudi:"#BA7517", special:"#D4537E" };
+const PROG_ROLES = [{k:"direction",l:"Direction"},{k:"cene",l:"Sainte cène"},{k:"predication",l:"Prédication"}];
+const PROG_STATUS = { prevu:"Prévu", tenu:"Tenu", annule:"Annulé", reporte:"Reporté" };
+const PROG_TITLES = ["ancien","diacre","diaconesse","pasteur","pasteure","frere","soeur","evangeliste","docteur","dr","mme","madame","mr","m","monsieur","prophete","apotre","mere","pere","missionnaire","doyen","eveque","responsable","predicateur"];
+function canProg(){ return canCotis("prog"); }
+function progYm(){ return state.prog.ym || curYm(); }
+function progShift(n){ const p = progYm().split("-").map(Number); const d = new Date(p[0], p[1]-1+n, 1); state.prog.ym = d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0"); render(); }
+function progDateStr(d){ return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0"); }
+function progTomorrow(){ const d = new Date(); d.setDate(d.getDate()+1); return progDateStr(d); }
+function progLong(date){ const d = new Date(date + "T12:00:00"); return PROG_DAYS[d.getDay()].toLowerCase() + " " + d.getDate() + " " + PROG_MONTHS[d.getMonth()]; }
+function progLoad(){ return Promise.all([ sb("prog_cultes?select=*&order=culte_date.asc"), sb("prog_special?select=*&order=start_date.asc") ]).then(r=>{ state.progData = { status:"ready", cultes:Array.isArray(r[0]) ? r[0] : [], specials:Array.isArray(r[1]) ? r[1] : [] }; }).catch(()=>{ state.progData = { status:"missing", cultes:[], specials:[] }; }); }
+function ensureProgData(){ if(state.progData.status) return; state.progData.status = "loading"; progLoad().then(()=>render()); }
+function progDay(date){
+  const cultes = state.progData.cultes || [];
+  const sp = cultes.find(r=>String(r.culte_date).slice(0,10) === date && r.kind === "special");
+  if(sp) return { date, kind:"special", row:sp, special:(state.progData.specials||[]).find(x=>String(x.id) === String(sp.special_id)) || null };
+  const dow = new Date(date + "T12:00:00").getDay();
+  const kind = dow === 0 ? "dimanche" : dow === 2 ? "mardi" : dow === 4 ? "jeudi" : null;
+  if(!kind) return null;
+  return { date, kind, row: cultes.find(r=>String(r.culte_date).slice(0,10) === date && r.kind === kind) || null, special:null };
+}
+function progMonthRows(ym){ const p = ym.split("-").map(Number); const n = new Date(p[0], p[1], 0).getDate(); const out = []; for(let d=1; d<=n; d++){ const r = progDay(ym + "-" + String(d).padStart(2,"0")); if(r) out.push(r); } return out; }
+function progMatchMember(text){
+  const key = personKey(text); if(!key) return null;
+  const exact = state.members.filter(m=>personKey(m.name) === key); if(exact.length) return exact[0];
+  const toks = key.replace(/[.\-]/g," ").split(" ").filter(t=>t && !PROG_TITLES.includes(t)); if(!toks.length) return null;
+  const uniq = new Map();
+  state.members.forEach(m=>{ const k = personKey(m.name), mt = k.replace(/[.\-]/g," ").split(" "); if(toks.every(t=>mt.includes(t)) && !uniq.has(k)) uniq.set(k, m); });
+  return uniq.size === 1 ? Array.from(uniq.values())[0] : null;
+}
+function progReminders(){
+  const date = progTomorrow(), day = progDay(date);
+  if(!day || !day.row || day.row.status === "annule") return null;
+  const done = String(day.row.reminded||"").split(",").filter(Boolean), items = [];
+  PROG_ROLES.forEach(ro=>{
+    if(ro.k === "cene" && day.kind !== "dimanche") return;
+    const name = String(day.row[ro.k]||"").trim(); if(!name) return;
+    const m = progMatchMember(name);
+    items.push({ role:ro.k, label:ro.l, name, member:m, num: m ? waNumber(m.contact) : null, done: done.includes(ro.k) });
+  });
+  return items.length ? { date, day, items } : null;
+}
+function progPending(){ if(!canProg() || state.progData.status !== "ready") return 0; const r = progReminders(); return r ? r.items.filter(i=>!i.done).length : 0; }
+function progMessage(day, role, name){
+  const row = day.row, tom = day.date === progTomorrow();
+  const what = role === "direction" ? "tu assures la direction du culte" : role === "cene" ? "tu assures la sainte cène" : "tu prêches";
+  const heure = String(row.heure||"").trim(), th = String(row.theme||"").trim();
+  return "Bonjour " + name + ",\nrappel : " + what + " " + (tom ? "demain, " : "") + progLong(day.date) + (heure ? " à " + heure : "") + (day.special ? " (" + day.special.name + ")" : "") + "." + (role === "predication" && th ? "\nThème : « " + th + " »." : "") + "\nQue Dieu te bénisse !";
+}
+async function sendProgReminder(date, role){
+  const day = progDay(date); if(!day || !day.row) return;
+  const name = String(day.row[role]||"").trim(), m = progMatchMember(name);
+  if(!m){ alert("Choisis cette personne dans la liste des membres (fiche du culte) pour pouvoir lui écrire."); return; }
+  const num = waNumber(m.contact);
+  if(!num){ alert("Numéro invalide ou manquant pour " + (m.name||"ce membre") + "."); return; }
+  window.open("https://wa.me/" + num + "?text=" + encodeURIComponent(progMessage(day, role, name)), "_blank");
+  const done = String(day.row.reminded||"").split(",").filter(Boolean); if(!done.includes(role)) done.push(role);
+  try { await sb(`prog_cultes?id=eq.${day.row.id}`, { method:"PATCH", body: JSON.stringify({ reminded: done.join(","), updated_by: state.session.name }) }); await progLoad(); } catch(e){}
+  render();
+}
+function progShareText(ym){
+  const p = ym.split("-").map(Number), lines = ["Programme des cultes — " + PROG_MONTHS[p[1]-1] + " " + p[0], ""];
+  let lastSp = null;
+  progMonthRows(ym).forEach(r=>{
+    if(r.special && String(r.special.id) !== lastSp){ lastSp = String(r.special.id); lines.push("", "*" + r.special.name + "*" + (r.special.heure ? " (" + r.special.heure + ")" : "")); }
+    if(!r.special) lastSp = null;
+    const row = r.row || {}, parts = [];
+    if(String(row.direction||"").trim()) parts.push("Direction : " + row.direction.trim());
+    if(r.kind === "dimanche" && String(row.cene||"").trim()) parts.push("Sainte cène : " + row.cene.trim());
+    if(String(row.predication||"").trim()) parts.push("Prédication : " + row.predication.trim() + (String(row.theme||"").trim() ? " (« " + row.theme.trim() + " »)" : ""));
+    lines.push(progLong(r.date).replace(/^./, c=>c.toUpperCase()) + (row.status === "annule" ? " — ANNULÉ" : "") + (parts.length ? "\n  " + parts.join("\n  ") : "\n  (à pourvoir)"));
+  });
+  return lines.join("\n");
+}
+function shareProg(){ window.open("https://wa.me/?text=" + encodeURIComponent(progShareText(progYm())), "_blank"); }
+function progParseRS(s){ const o = {}; String(s||"").split(",").forEach(x=>{ const a = x.split(":"); if(a[0] && a[1]) o[a[0]] = a[1]; }); return o; }
+function openProgCulte(date){
+  if(!canProg()) return;
+  const day = progDay(date); if(!day) return;
+  const row = day.row || {};
+  state.prog.modal = "culte"; state.prog.err = "";
+  state.prog.form = { date, kind:day.kind, id:row.id || null, special_id: day.special ? day.special.id : null, reminded:String(row.reminded||""), old:{ direction:row.direction||"", cene:row.cene||"", predication:row.predication||"" },
+    direction:row.direction||"", cene:row.cene||"", predication:row.predication||"", theme:row.theme||"", heure: row.heure || (day.special ? day.special.heure||"" : ""), status:row.status||"prevu", attendance: row.attendance == null ? "" : row.attendance, rs: progParseRS(row.roles_status), good:row.remarks_good||"", improve:row.remarks_improve||"" };
+  render();
+}
+function openProgSpecial(){ if(!canProg()) return; const ym = progYm(); state.prog.modal = "special"; state.prog.err = ""; state.prog.form = { name:"", start:ym + "-01", end:ym + "-05", heure:"18:30", days:[1,2,3,4,5] }; render(); }
+function progCloseModal(){ state.prog.modal = null; state.prog.form = null; state.prog.err = ""; render(); }
+function progToggleDay(d){ const f = state.prog.form; if(!f) return; syncProgSpecial(); f.days = f.days.includes(d) ? f.days.filter(x=>x!==d) : f.days.concat([d]); render(); }
+function syncProgSpecial(){ const f = state.prog.form; if(!f) return; const g = id => { const e = document.getElementById(id); return e ? e.value : null; }; ["name","start","end","heure"].forEach(k=>{ const v = g("ps-" + k); if(v !== null) f[k] = v; }); }
+async function saveProgSpecial(){
+  syncProgSpecial();
+  const f = state.prog.form, name = String(f.name||"").trim();
+  if(!name || !f.start || !f.end || f.end < f.start || !f.days.length){ state.prog.err = "Indique le nom, des dates valides (début avant fin) et au moins un jour."; render(); return; }
+  const dates = []; let d = new Date(f.start + "T12:00:00"); const end = new Date(f.end + "T12:00:00");
+  while(d <= end && dates.length < 70){ if(f.days.includes(d.getDay())) dates.push(progDateStr(d)); d = new Date(d.getFullYear(), d.getMonth(), d.getDate()+1, 12); }
+  if(!dates.length){ state.prog.err = "Aucun jour de culte dans cette période."; render(); return; }
+  try {
+    const sp = await sb("prog_special", { method:"POST", body: JSON.stringify([{ name, start_date:f.start, end_date:f.end, days:f.days.join(","), heure:String(f.heure||"").trim(), created_by:state.session.name }]) });
+    const sid = sp[0].id;
+    await sb("prog_cultes", { method:"POST", body: JSON.stringify(dates.map(x=>({ culte_date:x, kind:"special", special_id:sid, heure:String(f.heure||"").trim(), updated_by:state.session.name }))) });
+    state.prog.modal = null; state.prog.form = null; state.prog.ym = f.start.slice(0,7); await progLoad();
+  } catch(e){ state.prog.err = "Impossible de créer le programme : un culte existe peut-être déjà à l'une de ces dates."; }
+  render();
+}
+async function delProgSpecial(id){
+  const sp = (state.progData.specials||[]).find(x=>String(x.id) === String(id));
+  if(!confirm("Supprimer le programme spécial « " + (sp ? sp.name : "") + " » et tous ses cultes ?")) return;
+  try { await sb(`prog_cultes?special_id=eq.${id}`, { method:"DELETE" }); await sb(`prog_special?id=eq.${id}`, { method:"DELETE" }); await progLoad(); } catch(e){ alert("La suppression a échoué."); }
+  render();
+}
+async function saveProgCulte(){
+  const f = state.prog.form, g = id => { const e = document.getElementById(id); return e ? e.value : ""; };
+  const body = { culte_date:f.date, kind:f.kind, direction:g("pg-direction").trim(), cene: f.kind === "dimanche" ? g("pg-cene").trim() : "", predication:g("pg-predication").trim(), theme:g("pg-theme").trim(), heure:g("pg-heure").trim(), status:g("pg-status") || "prevu", attendance: g("pg-att") === "" ? null : Math.max(0, parseInt(g("pg-att"),10) || 0), remarks_good:g("pg-good").trim(), remarks_improve:g("pg-improve").trim(), updated_by:state.session.name };
+  body.roles_status = PROG_ROLES.map(r=>{ const v = g("pg-rs-" + r.k); return v ? r.k + ":" + v : ""; }).filter(Boolean).join(",");
+  body.reminded = String(f.reminded||"").split(",").filter(r=>r && String(f.old[r]||"").trim() === String(body[r]||"").trim()).join(",");
+  if(f.special_id) body.special_id = f.special_id;
+  try {
+    if(f.id) await sb(`prog_cultes?id=eq.${f.id}`, { method:"PATCH", body: JSON.stringify(body) });
+    else await sb("prog_cultes", { method:"POST", body: JSON.stringify([body]) });
+    state.prog.modal = null; state.prog.form = null; await progLoad();
+  } catch(e){ state.prog.err = "L'enregistrement a échoué. Vérifie ta connexion et réessaie."; }
+  render();
+}
+function renderProgModal(){
+  const P = state.prog, f = P.form; if(!f) return "";
+  const err = P.err ? `<p style="color:var(--coral);font-size:13px;margin:0 0 10px;">${esc(P.err)}</p>` : "";
+  const wrap = (title, inner, save, label) => `<div class="modal-overlay"><div class="modal-panel glass-strong"><div class="modal-body"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;"><h2 class="font-display" style="font-size:18px;margin:0;">${title}</h2><button onclick="progCloseModal()" style="background:none;border:none;color:var(--muted);font-size:18px;">✕</button></div>${err}${inner}</div><div class="modal-footer"><button class="btn-teal" style="width:100%" onclick="${save}">${label||"Enregistrer"}</button></div></div></div>`;
+  if(P.modal === "special"){
+    const dn = ["D","L","M","M","J","V","S"], order = [1,2,3,4,5,6,0];
+    return wrap("Programme spécial", `<div style="display:flex;flex-direction:column;gap:12px;">
+      <div><label class="label">Nom *</label><input id="ps-name" value="${esc(f.name)}" placeholder="Ex. : Semaine de réveil" /></div>
+      <div style="display:flex;gap:8px;"><div style="flex:1;"><label class="label">Du</label><input id="ps-start" type="date" value="${esc(f.start)}" /></div><div style="flex:1;"><label class="label">Au</label><input id="ps-end" type="date" value="${esc(f.end)}" /></div></div>
+      <div><label class="label">Heure des cultes</label><input id="ps-heure" value="${esc(f.heure)}" placeholder="18:30" /></div>
+      <div><label class="label">Jours avec culte</label><div style="display:flex;gap:6px;">${order.map(d=>`<button onclick="progToggleDay(${d})" style="flex:1;border:none;border-radius:10px;padding:10px 0;font-size:13px;font-weight:700;${f.days.includes(d) ? "background:#D4537E;color:#fff;" : "background:var(--inputbg);color:var(--muted);"}">${dn[d]}</button>`).join("")}</div></div>
+      <p style="font-size:11px;color:var(--muted2);margin:0;">Un culte est créé pour chaque jour choisi, avec Direction et Prédication à remplir. Il remplace le culte habituel de ce jour.</p></div>`, "saveProgSpecial()", "Créer le programme");
+  }
+  const names = Array.from(new Set(state.members.map(m=>String(m.name||"").trim()).filter(Boolean))).sort((a,b)=>a.localeCompare(b));
+  const rsSel = r => `<select id="pg-rs-${r.k}" style="width:100%;"><option value="">—</option><option value="assure" ${f.rs[r.k]==="assure"?"selected":""}>A assuré</option><option value="absent" ${f.rs[r.k]==="absent"?"selected":""}>Absent</option><option value="remplace" ${f.rs[r.k]==="remplace"?"selected":""}>Remplacé</option></select>`;
+  const roles = PROG_ROLES.filter(r=>!(r.k==="cene" && f.kind!=="dimanche"));
+  const sp = f.special_id ? (state.progData.specials||[]).find(x=>String(x.id)===String(f.special_id)) : null;
+  return wrap("Culte du " + esc(progLong(f.date)), `<div style="display:flex;flex-direction:column;gap:12px;">
+    ${sp ? `<p style="font-size:12px;color:#993556;margin:0;">${esc(sp.name)}</p>` : ""}
+    <datalist id="pg-names">${names.map(n=>`<option value="${esc(n)}"></option>`).join("")}</datalist>
+    ${roles.map(r=>`<div><label class="label">${r.l}</label><input id="pg-${r.k}" list="pg-names" value="${esc(f[r.k])}" placeholder="Choisis dans la liste ou écris le nom" /></div>`).join("")}
+    <div><label class="label">Thème de la prédication (facultatif)</label><input id="pg-theme" value="${esc(f.theme)}" /></div>
+    <div><label class="label">Heure (facultatif)</label><input id="pg-heure" value="${esc(f.heure)}" placeholder="Ex. : 18:30" /></div>
+    <p style="font-size:11px;color:var(--muted2);margin:0;">Pour envoyer le rappel WhatsApp, choisis la personne dans la liste des membres.</p>
+    <div style="border-top:1px solid var(--border);padding-top:12px;"><p class="font-display" style="font-size:14px;margin:0 0 10px;">Après le culte</p>
+      <div style="display:flex;gap:8px;margin-bottom:10px;"><div style="flex:1;"><label class="label">Statut</label><select id="pg-status" style="width:100%;">${Object.keys(PROG_STATUS).map(k=>`<option value="${k}" ${f.status===k?"selected":""}>${PROG_STATUS[k]}</option>`).join("")}</select></div><div style="flex:1;"><label class="label">Présents</label><input id="pg-att" type="number" min="0" inputmode="numeric" value="${esc(f.attendance)}" /></div></div>
+      ${roles.map(r=>`<div style="margin-bottom:8px;"><label class="label">${r.l} : l'intervenant</label>${rsSel(r)}</div>`).join("")}
+      <div style="margin-bottom:10px;"><label class="label">Ce qui a bien marché</label><textarea id="pg-good" rows="2" style="width:100%;">${esc(f.good)}</textarea></div>
+      <div><label class="label">À améliorer</label><textarea id="pg-improve" rows="2" style="width:100%;">${esc(f.improve)}</textarea></div>
+    </div></div>`, "saveProgCulte()");
+}
+function renderProgramme(){
+  ensureProgData();
+  const D = state.progData;
+  if(!D.status || D.status === "loading") return `<div class="glass" style="padding:24px;text-align:center;color:var(--muted);font-size:13px;">Chargement du programme…</div>`;
+  if(D.status === "missing") return `<div class="glass" style="padding:18px;"><p class="font-display" style="font-size:16px;margin:0 0 6px;">🗓 Programme des cultes</p><p style="font-size:13px;color:var(--muted);margin:0 0 8px;">Cette section n'est pas encore activée sur le serveur.</p><p style="font-size:12px;color:var(--muted2);margin:0;">Exécute le fichier <b>programme.sql</b> dans Supabase (SQL Editor), puis rouvre l'appli.</p></div>`;
+  const ym = progYm(), p = ym.split("-").map(Number), edit = canProg();
+  const rem = edit ? progReminders() : null, pending = rem ? rem.items.filter(i=>!i.done).length : 0;
+  const banner = pending ? `<div style="border-radius:14px;padding:10px 12px;background:#FAEEDA;color:#633806;font-size:12px;margin-bottom:12px;">🔔 <b>${pending} intervenant${pending>1?"s":""} à prévenir demain</b> — ${esc(progLong(rem.date))}</div>` : "";
+  const nav = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;"><button class="glass" onclick="progShift(-1)" style="width:42px;height:42px;border:none;font-size:20px;">‹</button><div class="font-display" style="flex:1;text-align:center;font-size:17px;">${esc(PROG_MONTHS[p[1]-1].replace(/^./,c=>c.toUpperCase()))} ${p[0]}</div><button class="glass" onclick="progShift(1)" style="width:42px;height:42px;border:none;font-size:20px;">›</button></div>`;
+  const btns = `<div style="display:flex;gap:8px;margin-bottom:12px;">${edit ? `<button onclick="openProgSpecial()" style="flex:1;border:none;border-radius:14px;padding:11px;font-size:13px;font-weight:700;background:#FBEAF0;color:#993556;">➕ Programme spécial</button>` : ""}<button onclick="shareProg()" style="flex:1;border:none;border-radius:14px;padding:11px;font-size:13px;font-weight:700;background:var(--inputbg);color:var(--teal);">📤 Partager le mois</button></div>`;
+  const th = t => `<th style="text-align:left;font-size:11px;font-weight:700;color:var(--muted);padding:9px 8px;white-space:nowrap;background:var(--inputbg);">${t}</th>`;
+  const empty = `<span style="display:inline-block;padding:2px 8px;border-radius:20px;background:#FAECE7;color:#993C1D;font-size:11px;border:1px dashed #D85A30;">À pourvoir</span>`;
+  const rows = progMonthRows(ym); let lastSp = null, body = "";
+  rows.forEach(r=>{
+    const row = r.row || {}, col = PROG_COLOR[r.kind], dow = new Date(r.date + "T12:00:00").getDay(), dnum = +r.date.slice(8);
+    if(r.special && String(r.special.id) !== lastSp){
+      lastSp = String(r.special.id);
+      body += `<tr><td colspan="5" style="background:#D4537E;color:#fff;font-size:12px;font-weight:700;padding:8px;">🔥 ${esc(r.special.name)} · du ${esc(fmtDateFr(String(r.special.start_date).slice(0,10)))} au ${esc(fmtDateFr(String(r.special.end_date).slice(0,10)))}${r.special.heure ? " · " + esc(r.special.heure) : ""}${edit ? ` <button onclick="delProgSpecial('${r.special.id}')" style="float:right;background:rgba(255,255,255,.25);border:none;border-radius:8px;color:#fff;padding:2px 8px;">🗑</button>` : ""}</td></tr>`;
+    }
+    if(!r.special) lastSp = null;
+    const st = PROG_STATUS[row.status] && row.status !== "prevu" ? ` · ${PROG_STATUS[row.status]}` : "";
+    const cell = role => { const v = String(row[role]||"").trim(); const t = role === "predication" ? String(row.theme||"").trim() : ""; return `<td style="padding:8px;border-top:1px solid var(--border);vertical-align:middle;">${v ? `<span style="font-weight:700;white-space:nowrap;">${esc(v)}</span>` : empty}${t ? `<span style="display:block;font-size:10.5px;font-style:italic;color:#993556;margin-top:2px;max-width:150px;line-height:1.25;">« ${esc(t)} »</span>` : ""}</td>`; };
+    const cene = r.kind === "dimanche" ? cell("cene") : `<td style="padding:8px;border-top:1px solid var(--border);color:var(--muted2);opacity:.6;">—</td>`;
+    const reminded = String(row.reminded||"").split(",").filter(Boolean), assigned = PROG_ROLES.filter(x=>String(row[x.k]||"").trim() && !(x.k==="cene" && r.kind!=="dimanche"));
+    const allDone = assigned.length && assigned.every(x=>reminded.includes(x.k));
+    const dl = daysUntil(r.date);
+    const ic = allDone ? `<span style="color:#0F6E56;font-size:16px;">✔</span>` : (assigned.length && dl >= 0 && dl <= 1 && row.status !== "annule") ? `<span style="font-size:16px;">🔔</span>` : `<span style="color:var(--muted2);">—</span>`;
+    body += `<tr${edit ? ` onclick="openProgCulte('${r.date}')" style="cursor:pointer;"` : ""}><td style="padding:8px;border-top:1px solid var(--border);border-left:3px solid ${col};white-space:nowrap;${r.special ? "background:#FBEAF0;" : ""}"><b>${PROG_DAYS[dow].slice(0,3)} ${dnum}</b><span style="display:block;font-size:10px;color:var(--muted);">${r.special ? "Soir" : PROG_DAYS[dow]}${st}</span></td>${cell("direction")}${cene}${cell("predication")}<td style="padding:8px;border-top:1px solid var(--border);text-align:center;">${ic}</td></tr>`;
+  });
+  const table = `<div class="glass" style="overflow-x:auto;padding:0;"><table style="border-collapse:collapse;width:100%;min-width:430px;font-size:12px;"><thead><tr>${th("Culte")}${th("Direction")}${th("Sainte cène")}${th("Prédication")}${th("Rappel")}</tr></thead><tbody>${body}</tbody></table></div>`;
+  let remBox = "";
+  if(rem){
+    remBox = `<h2 class="font-display" style="font-size:13px;color:var(--muted);margin:16px 0 8px;">À prévenir demain · ${esc(progLong(rem.date))}</h2><div class="glass" style="padding:0;overflow:hidden;">${rem.items.map(it=>`<div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-top:1px solid var(--border);"><div style="min-width:0;"><div style="font-size:13px;font-weight:700;">${esc(it.name)}</div><div style="font-size:11px;color:var(--muted);">${esc(it.label)}</div></div>${it.done ? `<span style="margin-left:auto;font-size:11px;font-weight:700;color:#0F6E56;white-space:nowrap;">✔ Prévenu</span>` : it.num ? `<button onclick="sendProgReminder('${rem.date}','${it.role}')" style="margin-left:auto;border:none;border-radius:12px;padding:8px 12px;font-size:12px;font-weight:700;background:#25A244;color:#fff;white-space:nowrap;">💬 Prévenir</button>` : `<span style="margin-left:auto;font-size:11px;color:#993C1D;text-align:right;">${it.member ? "Numéro manquant" : "Choisis la personne dans la liste"}</span>`}</div>`).join("")}</div>`;
+  }
+  const note = edit ? "" : `<p style="font-size:11px;color:var(--muted2);margin:10px 0 0;">Consultation seule : seuls les administrateurs autorisés peuvent modifier le programme.</p>`;
+  return banner + nav + btns + table + remBox + `<p style="font-size:11px;color:var(--muted2);margin:10px 0 0;">Touche une ligne pour la modifier. Le mardi et le jeudi, seuls Direction et Prédication sont prévues.</p>` + note;
+}
+
 function renderActivitesTab(){
   ensureActPhotos();
+  ensureProgData();
   const all = state.activities.slice();
   const list = state.actFilter==="all" ? all : state.actFilter==="__none__" ? all.filter(a=>!hasActType(a)) : all.filter(a=>personKey(actCat(a))===personKey(state.actFilter));
   const dated = x => x.activity_date;
@@ -4363,8 +4575,9 @@ function renderActivitesTab(){
   const chips = `<div style="display:flex;gap:8px;overflow-x:auto;padding-bottom:6px;margin-bottom:12px;">${chip("all","Toutes","")}${actTypeList().map(t=>chip(t.name,t.name,t.icon)).join("")}${all.some(a=>!hasActType(a))?chip("__none__","Non classées","📌"):""}</div>`;
   const heading = t => `<h2 class="font-display" style="font-size:13px;color:var(--muted);margin:16px 0 8px;">${t}</h2>`;
   const head = `<div style="display:flex;gap:8px;margin-bottom:12px;"><button class="btn-teal" style="flex:1;" onclick="openNewActivity()">+ Ajouter une activité</button><button onclick="openTypesPanel()" style="background:var(--inputbg);border:none;border-radius:16px;padding:0 16px;font-size:13px;font-weight:700;color:var(--muted);">⚙️ Types</button></div>`;
-  const seg = (v,label) => `<button onclick="setActView('${v}')" style="flex:1;border:none;border-radius:12px;padding:10px;font-size:13px;font-weight:700;${state.actView===v?"background:#fff;color:#16112A;box-shadow:0 2px 8px rgba(43,30,90,0.12);":"background:transparent;color:var(--muted);"}">${label}</button>`;
-  const toggle = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:14px;">${seg("list","📋 Liste")}${seg("stats","📊 Stats")}${seg("bilan","📘 Bilan")}</div>`;
+  const seg = (v,label) => `<button onclick="setActView('${v}')" style="flex:1;border:none;border-radius:12px;padding:10px 4px;font-size:12px;font-weight:700;${state.actView===v?"background:#fff;color:#16112A;box-shadow:0 2px 8px rgba(43,30,90,0.12);":"background:transparent;color:var(--muted);"}">${label}</button>`;
+  const toggle = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:14px;">${seg("list","📋 Liste")}${seg("stats","📊 Stats")}${seg("bilan","📘 Bilan")}${seg("prog","🗓 Programme" + (progPending() ? " (" + progPending() + ")" : ""))}</div>`;
+  if(state.actView === "prog") return toggle + renderProgramme();
   if(state.actView === "stats") return head + toggle + renderActivityStats();
   if(state.actView === "bilan") return head + toggle + renderActivityBilan();
   let out = head + toggle + top + chips;
