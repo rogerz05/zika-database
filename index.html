@@ -2955,7 +2955,7 @@ async function handleSaveAdmin(){
   if(!name || !code) return;
   state.error = "";
   const ch = id => { const e = document.getElementById(id); return !!(e && e.checked); };
-  const acces = [ch("adm-acc-hac") ? "hac" : "", ch("adm-acc-mus") ? "mus" : "", ch("adm-acc-amis") ? "amis" : "", ch("adm-acc-prog") ? "prog" : ""].filter(Boolean).join(",");
+  const acces = [ch("adm-acc-hac") ? "hac" : "", ch("adm-acc-mus") ? "mus" : "", ch("adm-acc-amis") ? "amis" : "", ch("adm-acc-prog") ? "prog" : "", ch("adm-acc-bilan") ? "bilan" : ""].filter(Boolean).join(",");
   try {
     if(state.adminPanel === "new"){
       const row = { id:`s_${Date.now()}`, name, code, role:"secondary" };
@@ -3994,6 +3994,7 @@ function renderAdminModal(){
               <label style="display:flex;align-items:center;gap:10px;padding:8px 0;font-size:14px;"><input id="adm-acc-amis" type="checkbox" style="width:20px;height:20px;" ${String(f.acces||"").split(",").includes("amis")?"checked":""} /> Les amis de Jésus-Christ</label>
               <label class="label" style="margin-top:8px;display:block;">Programme des cultes</label>
               <label style="display:flex;align-items:center;gap:10px;padding:8px 0;font-size:14px;"><input id="adm-acc-prog" type="checkbox" style="width:20px;height:20px;" ${String(f.acces||"").split(",").includes("prog")?"checked":""} /> Peut modifier le programme</label>
+<label style="display:flex;align-items:center;gap:10px;padding:8px 0;font-size:14px;"><input id="adm-acc-bilan" type="checkbox" style="width:20px;height:20px;" ${String(f.acces||"").split(",").includes("bilan")?"checked":""} /> Peut voir le bilan des cultes</label>
               <p style="font-size:11px;color:var(--muted2);margin:4px 0 0;">Décoché = cette section est cachée à cet administrateur. L'administrateur principal y a toujours accès.</p></div>`}
           </div>
         </div>
@@ -4167,6 +4168,66 @@ function bilanData(){
 }
 function varText(cur, prev){ const d = cur - prev; return d>0 ? "▲ +" + d : d<0 ? "▼ " + d : "="; }
 function toggleBilanType(key){ state.bilanClosed[key] = !state.bilanClosed[key]; render(); }
+// ---------------- BILAN DES CULTES ----------------
+function cbPeriod(){
+  const n = new Date(), y = state.cbYear || String(n.getFullYear()), m = state.cbMonth === undefined ? String(n.getMonth()+1).padStart(2,"0") : state.cbMonth;
+  return { y, m, pre: m ? y+"-"+m : y+"-", label: m ? new Date(+y, +m-1, 1).toLocaleDateString("fr-FR",{month:"long",year:"numeric"}) : "Année "+y };
+}
+function cbSet(k,v){ state[k] = v; render(); }
+function cbData(){
+  const P = cbPeriod(), now = new Date(), today = now.getFullYear()+"-"+String(now.getMonth()+1).padStart(2,"0")+"-"+String(now.getDate()).padStart(2,"0");
+  const day = v => String(v||"").slice(0,10), fr = v => day(v).split("-").reverse().join("/");
+  const rows = (state.progData.cultes||[]).filter(r=>day(r.culte_date).startsWith(P.pre) && day(r.culte_date) <= today);
+  const held = rows.filter(r=>r.status !== "annule" && r.status !== "reporte");
+  let posts = 0, filled = 0; const who = {}, pres = [], good = [], bad = [];
+  held.forEach(r=>{
+    const rs = progParseRS(r.roles_status);
+    PROG_ROLES.filter(x=>x.k !== "cene" || r.kind === "dimanche").forEach(x=>{
+      posts++; const v = String(r[x.k]||"").trim(); if(!v) return; filled++;
+      const w = who[v] || (who[v] = {n:0, abs:0}); if(rs[x.k] === "absent") w.abs++; else w.n++;
+    });
+    const a = r.kind === "dimanche" ? (state.attendance||[]).find(z=>day(z.attendance_date) === day(r.culte_date)) : null;
+    const total = a ? (+a.men_count||0) + (+a.women_count||0) : r.attendance;
+    if(total !== null && total !== undefined && total !== "") pres.push([fr(r.culte_date), +total]);
+    if(r.remarks_good) good.push([fr(r.culte_date), r.remarks_good]);
+    if(r.remarks_improve) bad.push([fr(r.culte_date), r.remarks_improve]);
+  });
+  const acts = state.activities.filter(a=>day(a.activity_date).startsWith(P.pre) && day(a.activity_date) <= today).map(a=>[fr(a.activity_date), actType(actCat(a)).label, a.title||""]);
+  const people = Object.keys(who).sort((a,b)=>who[b].n - who[a].n).map(n=>[n, who[n].n, who[n].abs]);
+  const avg = pres.length ? Math.round(pres.reduce((t,x)=>t+x[1],0)/pres.length) : null;
+  return { P, sections:[
+    ["Résumé", [["Cultes enregistrés", rows.length], ["Cultes tenus", held.length], ["Postes pourvus", filled+" sur "+posts], ["Présence moyenne", avg === null ? "non renseignée" : avg]]],
+    ["Intervenants (nom, assurés ou prévus, absences)", people],
+    ["Présence par culte", pres],
+    ["Activités réalisées", acts],
+    ["Ce qui a bien marché", good],
+    ["À améliorer", bad]
+  ]};
+}
+function cbText(){ const d = cbData(); return "📘 *Bilan des cultes — " + d.P.label + "*\n\n" + d.sections.filter(x=>x[1].length).map(x=>"*" + x[0] + "*\n" + x[1].map(r=>r.join(" · ")).join("\n")).join("\n\n"); }
+function cbShare(){ window.open("https://wa.me/?text=" + encodeURIComponent(cbText()), "_blank"); }
+function cbExcel(){ const d = cbData(); const rows = []; d.sections.forEach(x=>{ rows.push([x[0]]); x[1].forEach(r=>rows.push(r)); rows.push([""]); }); downloadBlob(buildXlsx([{ name:"Bilan cultes", rows }]), "bilan-cultes-" + d.P.pre.replace(/-$/,"") + ".xlsx"); }
+function cbPDF(){
+  const d = cbData(), w = window.open("", "_blank");
+  if(!w){ alert("Autorise les fenêtres pop-up pour ce site, puis réessaie."); return; }
+  w.document.write(`<!DOCTYPE html><meta charset="utf-8"><title>Bilan des cultes</title><style>body{font-family:Arial;margin:24px}table{width:100%;border-collapse:collapse;font-size:13px}td{border:1px solid #ccc;padding:6px}@media print{button{display:none}}</style><button onclick="print()">Imprimer / PDF</button><h1>Bilan des cultes — ${esc(d.P.label)}</h1>${d.sections.filter(x=>x[1].length).map(x=>`<h3>${esc(x[0])}</h3><table>${x[1].map(r=>`<tr>${r.map(c=>`<td>${esc(String(c))}</td>`).join("")}</tr>`).join("")}</table>`).join("")}`);
+  w.document.close();
+}
+function renderCulteBilan(){
+  if(!canCotis("bilan")) return "";
+  ensureProgData();
+  if(state.progData.status === "loading") return `<div class="glass" style="padding:14px;margin-bottom:14px;">Chargement du bilan des cultes…</div>`;
+  const d = cbData(), now = new Date().getFullYear();
+  const years = Array.from(new Set([String(now), ...(state.progData.cultes||[]).map(r=>String(r.culte_date).slice(0,4))])).sort().reverse();
+  const months = ["Janvier","Février","Mars","Avril","Mai","Juin","Juillet","Août","Septembre","Octobre","Novembre","Décembre"];
+  const opt = (v,l,cur) => `<option value="${v}" ${v===cur?"selected":""}>${l}</option>`;
+  const btn = (f,l) => `<button onclick="${f}()" style="flex:1;border:none;border-radius:12px;padding:10px;font-weight:700;">${l}</button>`;
+  return `<div class="glass" style="padding:14px;margin-bottom:16px;"><b>📘 Bilan des cultes</b>
+    <div style="display:flex;gap:8px;margin:10px 0;"><select onchange="cbSet('cbMonth',this.value)" style="flex:1;">${opt("","Toute l'année",d.P.m)}${months.map((l,i)=>opt(String(i+1).padStart(2,"0"),l,d.P.m)).join("")}</select><select onchange="cbSet('cbYear',this.value)" style="flex:1;">${years.map(y=>opt(y,y,d.P.y)).join("")}</select></div>
+    ${d.sections.map(x=>`<div style="margin-top:10px;font-weight:700;font-size:13px;">${x[0]}</div>${x[1].length ? x[1].map(r=>`<div style="font-size:13px;padding:4px 0;border-top:1px solid var(--border);">${r.map(c=>esc(String(c))).join(" · ")}</div>`).join("") : `<div style="font-size:12px;color:var(--muted);">Rien pour cette période.</div>`}`).join("")}
+    <div style="display:flex;gap:6px;margin-top:12px;">${btn("cbShare","WhatsApp")}${btn("cbExcel","Excel")}${btn("cbPDF","PDF")}</div></div>`;
+}
+
 function renderActivityBilan(){
   const d = bilanData();
   const years = actYears();
@@ -4636,7 +4697,7 @@ function renderActivitesTab(){
   if(state.actView === "prog") return toggle + renderProgramme();
   if(state.actView === "chrono") return toggle + renderChrono();
   if(state.actView === "stats") return head + toggle + renderActivityStats();
-  if(state.actView === "bilan") return head + toggle + renderActivityBilan();
+  if(state.actView === "bilan") return head + toggle + renderCulteBilan() + renderActivityBilan();
   let out = head + toggle + top + chips;
   if(all.length===0) return out + `<div class="glass" style="padding:24px;text-align:center;"><p class="font-display" style="font-size:16px;margin:0 0 4px;">Aucune activité enregistrée</p><p style="font-size:13px;color:var(--muted);margin:0;">Ajoute un mariage, un baptême, une retraite, une veillée de prière ou un programme spécial.</p></div>`;
   if(list.length===0) return out + `<div class="glass" style="padding:20px;text-align:center;"><p style="font-size:13px;color:var(--muted);margin:0;">Aucune activité de ce type.</p></div>`;
