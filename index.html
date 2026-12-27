@@ -4436,12 +4436,13 @@ function progShareText(ym){
 }
 function shareProg(){ window.open("https://wa.me/?text=" + encodeURIComponent(progShareText(progYm())), "_blank"); }
 function progParseRS(s){ const o = {}; String(s||"").split(",").forEach(x=>{ const a = x.split(":"); if(a[0] && a[1]) o[a[0]] = a[1]; }); return o; }
+function progNatureDef(date, special){ return special ? special.name : ({0:"Culte de louange et adoration", 2:"Enseignement et édification", 4:"Évangélisation et prière pour les malades"}[new Date(date+"T12:00:00").getDay()] || ""); }
 function openProgCulte(date){
   if(!canProg()) return;
   const day = progDay(date); if(!day) return;
   const row = day.row || {};
   state.prog.modal = "culte"; state.prog.err = "";
-  state.prog.form = { date, kind:day.kind, id:row.id || null, special_id: day.special ? day.special.id : null, reminded:String(row.reminded||""), old:{ direction:row.direction||"", cene:row.cene||"", predication:row.predication||"" },
+  state.prog.form = { date, nature: row.nature || progNatureDef(date, day.special), natureDef: progNatureDef(date, day.special), natureOld: row.nature || "", kind:day.kind, id:row.id || null, special_id: day.special ? day.special.id : null, reminded:String(row.reminded||""), old:{ direction:row.direction||"", cene:row.cene||"", predication:row.predication||"" },
     direction:row.direction||"", cene:row.cene||"", predication:row.predication||"", theme:row.theme||"", heure: row.heure || (day.special ? day.special.heure||"" : ""), status:row.status||"prevu", attendance: row.attendance == null ? "" : row.attendance, rs: progParseRS(row.roles_status), good:row.remarks_good||"", improve:row.remarks_improve||"" };
   render();
 }
@@ -4476,6 +4477,8 @@ async function saveProgCulte(){
   body.roles_status = PROG_ROLES.map(r=>{ const v = g("pg-rs-" + r.k); return v ? r.k + ":" + v : ""; }).filter(Boolean).join(",");
   body.reminded = String(f.reminded||"").split(",").filter(r=>r && String(f.old[r]||"").trim() === String(body[r]||"").trim()).join(",");
   if(f.special_id) body.special_id = f.special_id;
+  const nat = g("pg-nature").trim();
+  if(nat && nat !== f.natureDef) body.nature = nat; else if(f.natureOld) body.nature = "";
   try {
     if(f.id) await sb(`prog_cultes?id=eq.${f.id}`, { method:"PATCH", body: JSON.stringify(body) });
     else await sb("prog_cultes", { method:"POST", body: JSON.stringify([body]) });
@@ -4550,6 +4553,7 @@ function renderProgModal(){
   return wrap("Culte du " + esc(progLong(f.date)), `<div style="display:flex;flex-direction:column;gap:12px;">
     ${sp ? `<p style="font-size:12px;color:#993556;margin:0;">${esc(sp.name)}</p>` : ""}
     <datalist id="pg-names">${names.map(n=>`<option value="${esc(n)}"></option>`).join("")}</datalist>
+    <div><label class="label">Nature du programme</label><input id="pg-nature" value="${esc(f.nature)}" /></div>
     ${roles.map(r=>`<div><label class="label">${r.l}</label><input id="pg-${r.k}" list="pg-names" value="${esc(f[r.k])}" placeholder="Choisis dans la liste ou écris le nom" /></div>`).join("")}
     <div><label class="label">Thème de la prédication (facultatif)</label><input id="pg-theme" value="${esc(f.theme)}" /></div>
     <div><label class="label">Heure (facultatif)</label><input id="pg-heure" value="${esc(f.heure)}" placeholder="Ex. : 18:30" /></div>
@@ -4585,7 +4589,7 @@ function renderProgramme(){
     const red = r.kind === "dimanche" ? "color:#D32F2F;" : "";
     const horaire = String(row.heure || (r.special ? r.special.heure : ({0:"07h – 10h30", 2:"18h30 – 20h", 4:"18h30 – 20h"}[dow])) || "").trim();
     const cell = role => { const v = String(row[role]||"").trim(); const t = role === "predication" ? String(row.theme||"").trim() : ""; return `<td style="padding:8px;border-top:1px solid var(--border);vertical-align:middle;">${v ? `<span style="font-weight:700;white-space:nowrap;${red}">${esc(v)}</span>` : empty}${t ? `<span style="display:block;font-size:10.5px;font-style:italic;color:#993556;margin-top:2px;max-width:150px;line-height:1.25;">« ${esc(t)} »</span>` : ""}</td>`; };
-    const nature = r.special ? r.special.name : ({0:"Culte de louange et adoration", 2:"Enseignement et édification", 4:"Évangélisation et prière pour les malades"}[dow] || "");
+    const nature = row.nature || (r.special ? r.special.name : ({0:"Culte de louange et adoration", 2:"Enseignement et édification", 4:"Évangélisation et prière pour les malades"}[dow] || ""));
     const natureCell = `<td style="padding:8px;border-top:1px solid var(--border);vertical-align:middle;min-width:120px;max-width:150px;line-height:1.3;">${esc(nature)}</td>`;
     const cene = r.kind === "dimanche" ? cell("cene") : `<td style="padding:8px;border-top:1px solid var(--border);color:var(--muted2);opacity:.6;">—</td>`;
     const reminded = String(row.reminded||"").split(",").filter(Boolean), assigned = PROG_ROLES.filter(x=>String(row[x.k]||"").trim() && !(x.k==="cene" && r.kind!=="dimanche"));
