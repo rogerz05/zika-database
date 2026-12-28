@@ -4392,7 +4392,7 @@ function renderActivityCard(a, past){
   const n = daysUntil(a.activity_date);
   const when = a.activity_date ? fmtLongDate(a.activity_date) + (a.activity_time ? " · " + fmtTime(a.activity_time) : "") : "Date à préciser";
   const badge = n!==null && !past ? `<span style="font-size:11px;font-weight:700;color:#16112A;background:linear-gradient(135deg,var(--gold),var(--gold2));border-radius:99px;padding:2px 9px;">${relDays(n)}</span>` : "";
-  const confirming = state.confirmDelete?.type==="activity" && state.confirmDelete.id===a.id;
+  const confirming = state.confirmDelete?.type==="activity" && String(state.confirmDelete.id)===String(a.id);
   return `<div class="glass" style="padding:14px;margin-bottom:10px;border-left:4px solid ${t.color};">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
       <div style="min-width:0;flex:1;">
