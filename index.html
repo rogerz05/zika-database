@@ -209,6 +209,7 @@ function describeChange(path, opts){
     if(method === "DELETE"){ const p = id ? state.musData.payments.find(x=>String(x.id)===String(id)) : null; return "a supprimé une cotisation de « " + musLabel() + " »" + (p ? " de " + q(musMemberName(p.member_id)) + " (" + ymLabel(p.month) + ")" : ""); }
     return null;
   }
+  if(table === "collectes" || table === "collecte_dons") return "a mis à jour les cotisations ordination pastorale";
   if(table === "prog_chrono") return "a modifié le chronogramme des cultes";
   if(table === "prog_special"){
     if(method === "POST") return `a créé le programme spécial « ${body && body.name ? body.name : ""} »`;
@@ -527,7 +528,7 @@ function startPolling(){
         }
       }
       state.notifiedIds = new Set(activity.map(a=>a.id));
-      const modalOpen = state.panel || state.eventPanel || state.adminPanel || state.detailMember || state.activityPanel || state.typesPanel || state.announceId || state.hac.modal || state.mus.modal || state.bul.open || state.prog.modal || state.chronoForm;
+      const modalOpen = state.panel || state.eventPanel || state.adminPanel || state.detailMember || state.activityPanel || state.typesPanel || state.announceId || state.hac.modal || state.mus.modal || state.bul.open || state.prog.modal || state.chronoForm || state.colForm;
       if(!modalOpen) render();
     } catch(e){}
   }, 20000);
@@ -2955,7 +2956,7 @@ async function handleSaveAdmin(){
   if(!name || !code) return;
   state.error = "";
   const ch = id => { const e = document.getElementById(id); return !!(e && e.checked); };
-  const acces = [ch("adm-acc-hac") ? "hac" : "", ch("adm-acc-mus") ? "mus" : "", ch("adm-acc-amis") ? "amis" : "", ch("adm-acc-prog") ? "prog" : "", ch("adm-acc-bilan") ? "bilan" : ""].filter(Boolean).join(",");
+  const acces = [ch("adm-acc-hac") ? "hac" : "", ch("adm-acc-mus") ? "mus" : "", ch("adm-acc-amis") ? "amis" : "", ch("adm-acc-prog") ? "prog" : "", ch("adm-acc-bilan") ? "bilan" : "", ch("adm-acc-collecte") ? "collecte" : ""].filter(Boolean).join(",");
   try {
     if(state.adminPanel === "new"){
       const row = { id:`s_${Date.now()}`, name, code, role:"secondary" };
@@ -3995,6 +3996,7 @@ function renderAdminModal(){
               <label class="label" style="margin-top:8px;display:block;">Programme des cultes</label>
               <label style="display:flex;align-items:center;gap:10px;padding:8px 0;font-size:14px;"><input id="adm-acc-prog" type="checkbox" style="width:20px;height:20px;" ${String(f.acces||"").split(",").includes("prog")?"checked":""} /> Peut modifier le programme</label>
 <label style="display:flex;align-items:center;gap:10px;padding:8px 0;font-size:14px;"><input id="adm-acc-bilan" type="checkbox" style="width:20px;height:20px;" ${String(f.acces||"").split(",").includes("bilan")?"checked":""} /> Peut voir le bilan des cultes</label>
+<label style="display:flex;align-items:center;gap:10px;padding:8px 0;font-size:14px;"><input id="adm-acc-collecte" type="checkbox" style="width:20px;height:20px;" ${String(f.acces||"").split(",").includes("collecte")?"checked":""} /> Accès aux cotisations ordination pastorale</label>
               <p style="font-size:11px;color:var(--muted2);margin:4px 0 0;">Décoché = cette section est cachée à cet administrateur. L'administrateur principal y a toujours accès.</p></div>`}
           </div>
         </div>
@@ -4062,7 +4064,7 @@ function renderActivityModal(){
   `;
 }
 
-function setActView(v){ state.actView = v; state.chronoForm = null; if(v === "chrono") chronoLoad(); render(); }
+function setActView(v){ state.actView = v; state.chronoForm = null; state.colForm = null; if(v === "chrono") chronoLoad(); if(v === "col") colLoad(); render(); }
 function setActYear(y){ state.actYear = y; render(); }
 function actYears(){
   const set = new Set();
@@ -4594,6 +4596,74 @@ function renderChrono(){
   return `<div class="glass" style="overflow-x:auto;padding:0;"><table style="border-collapse:collapse;width:100%;font-size:12px;"><thead><tr><th style="text-align:left;padding:8px;">Heure</th><th style="text-align:left;padding:8px;">Déroulement</th></tr></thead><tbody>${body}</tbody></table></div><button onclick="chronoShare()" style="margin-top:10px;width:100%;padding:10px;border:none;border-radius:12px;background:#25D366;color:#fff;font-weight:700;">Partager sur WhatsApp</button>`;
 }
 
+// ---------------- COTISATIONS ORDINATION PASTORALE ----------------
+const fcfa = v => Number(v||0).toLocaleString("fr-FR") + " F";
+const jour = v => String(v||"").slice(0,10).split("-").reverse().join("/");
+async function colLoad(){
+  try {
+    const [a,b] = await Promise.all([sb("collectes?select=*&order=id.desc"), sb("collecte_dons?select=*&order=id.desc")]);
+    state.col = { list:a, dons:b, err:"" };
+  } catch(e){ state.col = { list:[], dons:[], err:"Chargement impossible. Vérifie que cotisations_ordination.sql a été lancé dans Supabase." }; }
+  render();
+}
+function colOpen(type, id){ const c = type === "besoin" ? (state.col.list.find(x=>String(x.id)===String(id)) || {}) : {}; state.colForm = { type, id, name:c.name||"", objectif:c.objectif||"", date:c.date_limite||"", err:"" }; state.colDel = null; render(); }
+function colClose(){ state.colForm = null; render(); }
+function colAmount(v){ const e = document.getElementById("co-autre"); if(e) e.style.display = v === "autre" ? "block" : "none"; }
+function colAskDel(k){ state.colDel = k; render(); }
+async function colSave(){
+  if(!canCotis("collecte")) return;
+  const f = state.colForm, g = i => (document.getElementById(i)||{}).value || "", post = { method:"POST", prefer:"return=representation" };
+  let path, body, opt = post, err = "";
+  if(f.type === "besoin"){
+    f.name = g("co-name").trim(); f.objectif = g("co-obj"); f.date = g("co-date");
+    if(!f.name) err = "Écris le besoin.";
+    body = { name:f.name, objectif:parseInt(f.objectif,10)||null, date_limite:f.date||null };
+    path = "collectes";
+    if(f.id){ path += "?id=eq."+f.id; opt = { method:"PATCH", prefer:"return=representation" }; } else body.created_by = state.session.name;
+  } else {
+    const m = (state.members||[]).find(x=>String(x.id)===g("co-member"));
+    const amount = parseInt(g("co-amount") === "autre" ? g("co-autre") : g("co-amount"), 10);
+    if(!m) err = "Choisis un membre."; else if(!(amount > 0)) err = "Indique un montant.";
+    body = { collecte_id:f.id, member_id:String(m ? m.id : ""), member_name:m ? m.name : "", amount, don_date:g("co-date"), created_by:state.session.name };
+    path = "collecte_dons";
+  }
+  if(err){ alert(err); return; }
+  try { await sb(path, Object.assign({}, opt, { body:JSON.stringify(body) })); state.colForm = null; await colLoad(); }
+  catch(e){ alert("Enregistrement impossible. Vérifie que cotisations_ordination.sql a été lancé."); }
+}
+async function colDelete(table, id){
+  if(!canCotis("collecte")) return;
+  try { await sb(table+"?id=eq."+id, { method:"DELETE", prefer:"return=representation" }); state.colDel = null; await colLoad(); }
+  catch(e){ alert("Suppression impossible."); }
+}
+function colShare(id){
+  const c = state.col.list.find(x=>String(x.id)===String(id)), d = state.col.dons.filter(x=>String(x.collecte_id)===String(id));
+  const total = d.reduce((t,x)=>t+Number(x.amount),0);
+  const txt = "💰 *Cotisations ordination pastorale*\n" + c.name + "\nCollecté : " + fcfa(total) + "\nContributeurs : " + new Set(d.map(x=>x.member_id)).size + (c.objectif ? "\nObjectif : " + fcfa(c.objectif) + "\nReste : " + fcfa(Math.max(0, c.objectif-total)) : "") + (c.date_limite ? "\nAvant le " + jour(c.date_limite) : "");
+  window.open("https://wa.me/?text=" + encodeURIComponent(txt), "_blank");
+}
+function renderCollectes(){
+  if(!canCotis("collecte")) return "";
+  if(!state.col) return `<div class="glass" style="padding:14px;">Chargement…</div>`;
+  const f = state.colForm, btn = "border:none;border-radius:10px;padding:8px 12px;font-weight:700;";
+  if(f){
+    const now = new Date(), today = now.getFullYear()+"-"+String(now.getMonth()+1).padStart(2,"0")+"-"+String(now.getDate()).padStart(2,"0");
+    const fields = f.type === "besoin"
+      ? `<label class="label">Besoin</label><input id="co-name" value="${esc(f.name)}" style="width:100%;" /><label class="label">Objectif en F (facultatif)</label><input id="co-obj" type="number" min="0" value="${esc(String(f.objectif))}" style="width:100%;" /><label class="label">Date limite (facultatif)</label><input id="co-date" type="date" value="${esc(f.date)}" style="width:100%;" />`
+      : `<label class="label">Membre</label><select id="co-member" style="width:100%;"><option value="">Choisir un membre</option>${(state.members||[]).slice().sort((a,b)=>String(a.name).localeCompare(String(b.name))).map(m=>`<option value="${esc(String(m.id))}">${esc(m.name)}</option>`).join("")}</select><label class="label">Montant</label><select id="co-amount" onchange="colAmount(this.value)" style="width:100%;">${[1000,5000,10000,20000,30000].map(v=>`<option value="${v}">${fcfa(v)}</option>`).join("")}<option value="autre">Autre montant…</option></select><input id="co-autre" type="number" min="1" placeholder="Montant en F" style="width:100%;margin-top:6px;display:none;" /><label class="label">Date</label><input id="co-date" type="date" value="${today}" style="width:100%;" />`;
+    return `<div class="glass" style="padding:14px;">${fields}<div style="display:flex;gap:8px;margin-top:12px;"><button onclick="colClose()" style="${btn}flex:1;">Annuler</button><button onclick="colSave()" style="${btn}flex:1;background:#0F6E56;color:#fff;">Enregistrer</button></div></div>`;
+  }
+  const del = (table,id) => state.colDel === table+id ? `<span>Supprimer ? <button onclick="colDelete('${table}','${id}')" style="${btn}color:#D32F2F;">Oui</button> <button onclick="colAskDel(null)" style="${btn}">Non</button></span>` : `<button onclick="colAskDel('${table}${id}')" style="${btn}">🗑</button>`;
+  const cards = state.col.list.map(c=>{
+    const d = state.col.dons.filter(x=>String(x.collecte_id)===String(c.id)), total = d.reduce((t,x)=>t+Number(x.amount),0);
+    return `<div class="glass" style="padding:14px;margin-top:12px;"><b>${esc(c.name)}</b>${c.date_limite ? " · avant le "+jour(c.date_limite) : ""}
+      <div style="margin:6px 0;">Collecté : <b>${fcfa(total)}</b> · ${new Set(d.map(x=>x.member_id)).size} contributeur(s)${c.objectif ? "<br>Objectif : "+fcfa(c.objectif)+" · Reste : "+fcfa(Math.max(0,c.objectif-total)) : ""}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;"><button onclick="colOpen('don','${c.id}')" style="${btn}background:#0F6E56;color:#fff;">➕ Cotisation</button><button onclick="colShare('${c.id}')" style="${btn}">Partager</button><button onclick="colOpen('besoin','${c.id}')" style="${btn}">✏</button>${del("collectes",c.id)}</div>
+      ${d.map(x=>`<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;border-top:1px solid var(--border);padding:6px 0;margin-top:6px;font-size:13px;"><span style="flex:1;">${esc(x.member_name)}<br><small>${jour(x.don_date)}</small></span><b>${fcfa(x.amount)}</b>${del("collecte_dons",x.id)}</div>`).join("")}</div>`;
+  }).join("");
+  return `${state.col.err ? `<div style="color:#D32F2F;margin-bottom:8px;">${state.col.err}</div>` : ""}<button onclick="colOpen('besoin')" style="${btn}width:100%;background:#0F6E56;color:#fff;">➕ Nouveau besoin</button>${cards}`;
+}
+
 function renderProgModal(){
   const P = state.prog, f = P.form; if(!f) return "";
   const err = P.err ? `<p style="color:var(--coral);font-size:13px;margin:0 0 10px;">${esc(P.err)}</p>` : "";
@@ -4693,9 +4763,10 @@ function renderActivitesTab(){
   const heading = t => `<h2 class="font-display" style="font-size:13px;color:var(--muted);margin:16px 0 8px;">${t}</h2>`;
   const head = `<div style="display:flex;gap:8px;margin-bottom:12px;"><button class="btn-teal" style="flex:1;" onclick="openNewActivity()">+ Ajouter une activité</button><button onclick="openTypesPanel()" style="background:var(--inputbg);border:none;border-radius:16px;padding:0 16px;font-size:13px;font-weight:700;color:var(--muted);">⚙️ Types</button></div>`;
   const seg = (v,label) => `<button onclick="setActView('${v}')" style="flex:1;border:none;border-radius:12px;padding:10px 4px;font-size:12px;font-weight:700;${state.actView===v?"background:#fff;color:#16112A;box-shadow:0 2px 8px rgba(43,30,90,0.12);":"background:transparent;color:var(--muted);"}">${label}</button>`;
-  const toggle = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:14px;flex-wrap:wrap;">${seg("list","📋 Liste")}${seg("stats","📊 Stats")}${seg("bilan","📘 Bilan")}${seg("prog","🗓 Programme" + (progPending() ? " (" + progPending() + ")" : ""))}${seg("chrono","⏱ Chronogramme")}</div>`;
+  const toggle = `<div style="display:flex;gap:4px;background:var(--inputbg);border-radius:14px;padding:4px;margin-bottom:14px;flex-wrap:wrap;">${seg("list","📋 Liste")}${seg("stats","📊 Stats")}${seg("bilan","📘 Bilan")}${seg("prog","🗓 Programme" + (progPending() ? " (" + progPending() + ")" : ""))}${seg("chrono","⏱ Chronogramme")}${canCotis("collecte") ? seg("col","💰 Cotisations ordination pastorale") : ""}</div>`;
   if(state.actView === "prog") return toggle + renderProgramme();
   if(state.actView === "chrono") return toggle + renderChrono();
+  if(state.actView === "col" && canCotis("collecte")) return toggle + renderCollectes();
   if(state.actView === "stats") return head + toggle + renderActivityStats();
   if(state.actView === "bilan") return head + toggle + renderCulteBilan() + renderActivityBilan();
   let out = head + toggle + top + chips;
