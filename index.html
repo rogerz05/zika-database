@@ -2905,7 +2905,7 @@ function openEditActivityById(id){
   if(a) openEditActivity(a);
 }
 function openEditActivity(a){
-  state.activityForm = { title:a.title||"", date:a.activity_date||"", time:(a.activity_time||"").slice(0,5), place:a.location||"", category:actCat(a), description:a.description||"" };
+  state.activityForm = { title:a.title||"", date:a.activity_date||"", time:(a.activity_time||"").slice(0,5), place:a.location||"", category:actCat(a), description:a.description||"", direction:a.direction||"", predication:a.predication||"" };
   state.activityPanel = a.id;
   render();
 }
@@ -2928,6 +2928,8 @@ async function handleSaveActivity(){
     }
   }
   const fields = { title, activity_date: date || null, activity_time: time || null, location: place || null, category: category || null, description };
+  const oldAct = state.activities.find(a=>String(a.id)===String(state.activityPanel)) || {};
+  ["direction","predication"].forEach(k=>{ const v = ((document.getElementById("act-"+k)||{}).value || "").trim(); if(v || oldAct[k]) fields[k] = v; });
   try {
     if(state.activityPanel === "new"){
       await sb("activities", { method:"POST", body: JSON.stringify([{ ...fields, created_by: state.session.name }]) });
@@ -4055,6 +4057,9 @@ function renderActivityModal(){
               <div style="flex:1;"><label class="label">Heure</label><input id="act-time" type="time" value="${esc(f.time)}" /></div>
             </div>
             <div><label class="label">Lieu</label><input id="act-place" value="${esc(f.place)}" placeholder="Ex : Temple, bord de mer, salle..." /></div>
+            <datalist id="act-names">${(state.members||[]).map(m=>`<option value="${esc(m.name)}"></option>`).join("")}</datalist>
+            <div><label class="label">Dirigeant (facultatif)</label><input id="act-direction" list="act-names" value="${esc(f.direction||"")}" /></div>
+            <div><label class="label">Prédicateur (facultatif)</label><input id="act-predication" list="act-names" value="${esc(f.predication||"")}" /></div>
             <div><label class="label">Description</label><textarea id="act-desc" rows="3" placeholder="Détails (facultatif)...">${esc(f.description)}</textarea></div>
           </div>
         </div>
